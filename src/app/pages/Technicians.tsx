@@ -21,6 +21,8 @@ import type {
   Product,
   Profile,
 } from '../../types'
+import { Pagination } from '../../components/ui/Pagination'
+import { canAccessTechnicianControl, canManageTechnicianControl } from '../../lib/permissions'
 
 export const TechniciansPage = () => {
   const { profile } = useCurrentUser()
@@ -33,11 +35,13 @@ export const TechniciansPage = () => {
   const [isLoading, setIsLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [activeTab, setActiveTab] = useState<'assignments' | 'blocks' | 'requests' | 'timeline'>('assignments')
+  const [technicianFilter, setTechnicianFilter] = useState<string>('')
 
   useEffect(() => {
     const load = async () => {
       setIsLoading(true)
       try {
+        const isTechnicianView = profile?.role === 'technician'
         const [
           assignmentsData,
           blocksData,
@@ -46,9 +50,17 @@ export const TechniciansPage = () => {
           productsData,
           techniciansData,
         ] = await Promise.all([
-          fetchTechnicianAssignments({ is_active: true }),
+          fetchTechnicianAssignments(
+            isTechnicianView
+              ? { is_active: true, technician_profile_id: profile?.id }
+              : { is_active: true },
+          ),
           fetchEquipmentBlocks({ is_active: true }),
-          fetchJustificationRequests(),
+          fetchJustificationRequests(
+            isTechnicianView
+              ? { requested_by_profile_id: profile?.id, status: 'pending' }
+              : undefined,
+          ),
           fetchEquipment({
             office_id: profile?.office_id ?? undefined,
           }),
@@ -57,14 +69,19 @@ export const TechniciansPage = () => {
         ])
 
         setAssignments(assignmentsData)
-        setBlocks(blocksData)
+        setBlocks(isTechnicianView ? [] : blocksData)
         setRequests(requestsData)
-        setEquipment(equipmentData)
+        if (isTechnicianView) {
+          const assignedEquipmentIds = new Set(assignmentsData.map((assignment) => assignment.equipment_id))
+          setEquipment(equipmentData.filter((item) => assignedEquipmentIds.has(item.id)))
+        } else {
+          setEquipment(equipmentData)
+        }
         setProducts(productsData)
         setTechnicians(techniciansData)
       } catch (err) {
         console.error(err)
-        setError(err instanceof Error ? err.message : 'Failed to load technician data')
+        setError(err instanceof Error ? err.message : 'No se pudieron cargar los datos de técnicos')
       } finally {
         setIsLoading(false)
       }
@@ -73,36 +90,37 @@ export const TechniciansPage = () => {
     void load()
   }, [profile?.office_id])
 
-  const canManageTechnicians = profile?.role && ['admin', 'supervisor', 'superuser'].includes(profile.role)
+  const canAccessTechnicians = profile?.role ? canAccessTechnicianControl(profile.role) : false
+  const canManageTechnicians = profile?.role ? canManageTechnicianControl(profile.role) : false
 
-  if (!canManageTechnicians) {
+  if (!canAccessTechnicians) {
     return (
       <section className="rounded border border-slate-800 bg-slate-900 p-6">
-        <h2 className="text-xl font-semibold text-slate-100">Technician Control</h2>
-        <p className="mt-2 text-slate-300">Only admin, supervisor, or superuser can manage technician controls.</p>
+        <h2 className="text-xl font-semibold text-slate-100">Control de técnicos</h2>
+        <p className="mt-2 text-slate-300">No tienes permiso para acceder a este módulo.</p>
       </section>
     )
   }
 
   const tabs = [
-    { id: 'assignments' as const, label: 'Assignments', count: assignments.length },
-    { id: 'blocks' as const, label: 'Blocks', count: blocks.length },
-    { id: 'requests' as const, label: 'Requests', count: requests.filter(r => r.status === 'pending').length },
-    { id: 'timeline' as const, label: 'Timeline' },
+    { id: 'assignments' as const, label: 'Asignaciones', count: assignments.length },
+    ...(profile?.role === 'technician' ? [] : [{ id: 'blocks' as const, label: 'Bloqueos', count: blocks.length }]),
+    { id: 'requests' as const, label: 'Solicitudes', count: requests.filter(r => r.status === 'pending').length },
+    { id: 'timeline' as const, label: 'Historial' },
   ]
 
   return (
     <section className="space-y-6">
       <div className="rounded border border-slate-800 bg-slate-900 p-6">
-        <h2 className="text-2xl font-semibold text-slate-100">Technician Control</h2>
+        <h2 className="text-2xl font-semibold text-slate-100">Control de técnicos</h2>
         <p className="mt-2 text-sm text-slate-300">
-          Manage technician assignments, access controls, and justification requests.
+          Gestiona asignaciones, controles de acceso y solicitudes de justificación.
         </p>
       </div>
 
       {/* Tabs */}
       <div className="rounded border border-slate-800 bg-slate-900 p-6">
-        <div className="flex space-x-1">
+        <div className="flex flex-wrap gap-2">
           {tabs.map((tab) => (
             <button
               key={tab.id}
@@ -126,16 +144,35 @@ export const TechniciansPage = () => {
 
       {/* Tab Content */}
       <div className="rounded border border-slate-800 bg-slate-900 p-6">
+        <div className="mb-4 flex flex-wrap items-end gap-3">
+          <label className="flex min-w-[220px] flex-col gap-1">
+            <span className="text-xs text-slate-400">Filtro por técnico</span>
+            <select
+              value={technicianFilter}
+              onChange={(e) => setTechnicianFilter(e.target.value)}
+              className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-200"
+            >
+              <option value="">Todos los técnicos</option>
+              {technicians.map((tech) => (
+                <option key={tech.id} value={tech.id}>
+                  {tech.full_name}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
         {error ? (
           <p className="text-red-400">{error}</p>
         ) : isLoading ? (
-          <p className="text-slate-300">Loading…</p>
+          <p className="text-slate-300">Cargando…</p>
         ) : activeTab === 'assignments' ? (
           <TechnicianAssignmentsTab
             assignments={assignments}
             equipment={equipment}
             products={products}
             technicians={technicians}
+            technicianFilter={technicianFilter}
+            canManage={canManageTechnicians}
             onUpdate={setAssignments}
           />
         ) : activeTab === 'blocks' ? (
@@ -144,6 +181,7 @@ export const TechniciansPage = () => {
             equipment={equipment}
             products={products}
             technicians={technicians}
+            canManage={canManageTechnicians}
             onUpdate={setBlocks}
           />
         ) : activeTab === 'requests' ? (
@@ -152,6 +190,8 @@ export const TechniciansPage = () => {
             equipment={equipment}
             products={products}
             technicians={technicians}
+            technicianFilter={technicianFilter}
+            canManage={canManageTechnicians}
             onUpdate={setRequests}
           />
         ) : (
@@ -161,6 +201,8 @@ export const TechniciansPage = () => {
             assignments={assignments}
             blocks={blocks}
             requests={requests}
+            technicianFilter={technicianFilter}
+            technicians={technicians}
           />
         )}
       </div>
@@ -174,17 +216,38 @@ const TechnicianAssignmentsTab = ({
   equipment,
   products,
   technicians,
+  technicianFilter,
+  canManage,
   onUpdate,
 }: {
   assignments: TechnicianAssignment[]
   equipment: Equipment[]
   products: Product[]
   technicians: Profile[]
+  technicianFilter: string
+  canManage: boolean
   onUpdate: (assignments: TechnicianAssignment[]) => void
 }) => {
   const [showForm, setShowForm] = useState(false)
+  const [formError, setFormError] = useState<string | null>(null)
+  const [equipmentSearch, setEquipmentSearch] = useState('')
+  const [assignmentToDelete, setAssignmentToDelete] = useState<TechnicianAssignment | null>(null)
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 10
+  const filteredAssignments = technicianFilter
+    ? assignments.filter((assignment) => assignment.technician_profile_id === technicianFilter)
+    : assignments
+  const pagedAssignments = filteredAssignments.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
+  const assignableEquipment = equipment
+    .filter((item) => ['new', 'in-stock', 'used', 'returned'].includes(item.status))
+    .filter((item) => {
+      const product = products.find((p) => p.id === item.product_id)
+      const source = `${item.barcode ?? ''} ${item.serial_number ?? ''} ${product?.name ?? ''}`.toLowerCase()
+      return source.includes(equipmentSearch.trim().toLowerCase())
+    })
 
   const handleCreateAssignment = async (formData: FormData) => {
+    setFormError(null)
     try {
       const technicianId = formData.get('technician_id') as string
       const equipmentId = formData.get('equipment_id') as string
@@ -199,36 +262,69 @@ const TechnicianAssignmentsTab = ({
       onUpdate([...assignments, newAssignment])
       setShowForm(false)
     } catch (err) {
-      console.error('Failed to create assignment:', err)
-      alert('Failed to create assignment')
+      console.error('No se pudo crear la asignación:', err)
+      const message =
+        err instanceof Error
+          ? err.message
+          : typeof err === 'object' && err !== null && 'message' in err
+            ? String((err as { message: unknown }).message)
+            : 'No se pudo crear la asignación'
+      if (message.includes('ASSIGNMENT_LIMIT_REACHED')) {
+        setFormError('Límite alcanzado: el técnico ya tiene el máximo de equipos activos permitido.')
+      } else if (message.includes('UNRESOLVED_ASSIGNMENTS')) {
+        setFormError('Asignación bloqueada: existen equipos previos sin estado "asignado-cliente" o "usado en mantenimiento". Se requiere justificación y actualización de estado.')
+      } else {
+        setFormError('No fue posible crear la asignación.')
+      }
     }
   }
 
   const handleToggleAssignment = async (assignment: TechnicianAssignment) => {
+    setFormError(null)
     try {
       const updated = await updateTechnicianAssignment(assignment.id, {
         is_active: !assignment.is_active,
       })
       onUpdate(assignments.map(a => a.id === assignment.id ? updated : a))
     } catch (err) {
-      console.error('Failed to update assignment:', err)
-      alert('Failed to update assignment')
+      console.error('No se pudo actualizar la asignación:', err)
+      setFormError('No se pudo actualizar la asignación')
+    }
+  }
+
+  const handleRemoveAssignment = async () => {
+    if (!assignmentToDelete) return
+    setFormError(null)
+    try {
+      const updated = await updateTechnicianAssignment(assignmentToDelete.id, {
+        is_active: false,
+      })
+      onUpdate(assignments.map((a) => (a.id === assignmentToDelete.id ? updated : a)).filter((a) => a.is_active))
+      setAssignmentToDelete(null)
+    } catch (err) {
+      console.error('No se pudo eliminar la asignación:', err)
+      setFormError('No se pudo eliminar la asignación')
     }
   }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h3 className="text-lg font-semibold text-slate-100">Technician Assignments</h3>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          {showForm ? 'Cancel' : 'New Assignment'}
-        </button>
+        <h3 className="text-lg font-semibold text-slate-100">Asignaciones de técnicos</h3>
+        <div className="flex items-center gap-3">
+          <p className="hidden text-xs text-slate-400 sm:block">Sugerido: asignar equipo desde el módulo de Escaneo para mejor trazabilidad.</p>
+          {canManage ? (
+            <button
+              onClick={() => setShowForm(!showForm)}
+              className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+            >
+              {showForm ? 'Cancelar' : 'Nueva asignación'}
+            </button>
+          ) : null}
+        </div>
       </div>
 
-      {showForm && (
+      {showForm && canManage && (
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -238,13 +334,13 @@ const TechnicianAssignmentsTab = ({
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block space-y-1">
-              <span className="text-sm font-medium text-slate-200">Technician</span>
+              <span className="text-sm font-medium text-slate-200">Técnico</span>
               <select
                 name="technician_id"
                 required
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
               >
-                <option value="">Select technician</option>
+                <option value="">Selecciona técnico</option>
                 {technicians.map((tech) => (
                   <option key={tech.id} value={tech.id}>
                     {tech.full_name}
@@ -254,18 +350,24 @@ const TechnicianAssignmentsTab = ({
             </label>
 
             <label className="block space-y-1">
-              <span className="text-sm font-medium text-slate-200">Equipment</span>
+              <span className="text-sm font-medium text-slate-200">Equipo</span>
+              <input
+                value={equipmentSearch}
+                onChange={(e) => setEquipmentSearch(e.target.value)}
+                placeholder="Buscar por MAC, serie o producto…"
+                className="mb-2 w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
+              />
               <select
                 name="equipment_id"
                 required
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
               >
-                <option value="">Select equipment</option>
-                {equipment.map((item) => {
+                <option value="">Selecciona equipo</option>
+                {assignableEquipment.map((item) => {
                   const product = products.find(p => p.id === item.product_id)
                   return (
                     <option key={item.id} value={item.id}>
-                      {product?.name ?? 'Unknown'} {item.barcode && `(${item.barcode})`}
+                      {product?.name ?? 'Desconocido'} {item.barcode && `(${item.barcode})`}{item.serial_number ? ` SN:${item.serial_number}` : ''} · {item.status}
                     </option>
                   )
                 })}
@@ -273,15 +375,21 @@ const TechnicianAssignmentsTab = ({
             </label>
 
             <label className="block space-y-1 sm:col-span-2">
-              <span className="text-sm font-medium text-slate-200">Notes</span>
+              <span className="text-sm font-medium text-slate-200">Notas</span>
               <textarea
                 name="notes"
                 rows={3}
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
-                placeholder="Optional notes about this assignment"
+                placeholder="Notas opcionales sobre esta asignación"
               />
             </label>
           </div>
+
+          {formError && (
+            <p className="mt-3 rounded border border-red-800 bg-red-900/30 px-3 py-2 text-sm text-red-300">
+              {formError}
+            </p>
+          )}
 
           <div className="mt-4 flex justify-end space-x-3">
             <button
@@ -289,13 +397,13 @@ const TechnicianAssignmentsTab = ({
               onClick={() => setShowForm(false)}
               className="rounded px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-700"
             >
-              Cancel
+              Cancelar
             </button>
             <button
               type="submit"
               className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
             >
-              Create Assignment
+              Crear asignación
             </button>
           </div>
         </form>
@@ -305,15 +413,15 @@ const TechnicianAssignmentsTab = ({
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-slate-700">
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Technician</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipment</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Assigned</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Status</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Actions</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Técnico</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipo</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Asignado</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Estado</th>
+                  {canManage ? <th className="px-3 py-2 text-left font-semibold text-slate-200">Acciones</th> : null}
             </tr>
           </thead>
           <tbody>
-            {assignments.map((assignment) => {
+            {pagedAssignments.map((assignment) => {
               const technician = technicians.find(t => t.id === assignment.technician_profile_id)
               const item = equipment.find(e => e.id === assignment.equipment_id)
               const product = item ? products.find(p => p.id === item.product_id) : null
@@ -321,10 +429,10 @@ const TechnicianAssignmentsTab = ({
               return (
                 <tr key={assignment.id} className="border-b border-slate-700 hover:bg-slate-950">
                   <td className="px-3 py-2 text-slate-300">
-                    {technician?.full_name ?? 'Unknown'}
+                    {technician?.full_name ?? 'Desconocido'}
                   </td>
                   <td className="px-3 py-2 text-slate-300">
-                    {product?.name ?? 'Unknown'} {item?.barcode && `(${item.barcode})`}
+                    {product?.name ?? 'Desconocido'} {item?.barcode && `(${item.barcode})`}
                   </td>
                   <td className="px-3 py-2 text-slate-400">
                     {new Date(assignment.assigned_at).toLocaleDateString()}
@@ -337,23 +445,68 @@ const TechnicianAssignmentsTab = ({
                           : 'bg-slate-700 text-slate-300'
                       }`}
                     >
-                      {assignment.is_active ? 'Active' : 'Inactive'}
+                      {assignment.is_active ? 'Activo' : 'Inactivo'}
                     </span>
                   </td>
-                  <td className="px-3 py-2">
-                    <button
-                      onClick={() => handleToggleAssignment(assignment)}
-                      className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
-                    >
-                      {assignment.is_active ? 'Deactivate' : 'Activate'}
-                    </button>
-                  </td>
+                  {canManage ? (
+                    <td className="px-3 py-2">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleToggleAssignment(assignment)}
+                          className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                        >
+                          {assignment.is_active ? 'Desactivar' : 'Activar'}
+                        </button>
+                        <button
+                          onClick={() => setAssignmentToDelete(assignment)}
+                          className="rounded p-1.5 text-red-400 hover:bg-red-900/20 hover:text-red-300"
+                          title="Eliminar asignación"
+                          aria-label="Eliminar asignación"
+                        >
+                          🗑
+                        </button>
+                      </div>
+                    </td>
+                  ) : null}
                 </tr>
               )
             })}
           </tbody>
         </table>
+        <Pagination
+          page={page}
+          totalItems={filteredAssignments.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
+      {assignmentToDelete ? (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div className="w-full max-w-md rounded border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+            <h3 className="text-lg font-semibold text-slate-100">Eliminar asignación</h3>
+            <p className="mt-2 text-sm text-slate-300">
+              ¿Eliminar esta asignación de la lista?
+            </p>
+            <p className="mt-1 text-xs text-red-300">La asignación se desactivará y dejará de mostrarse.</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setAssignmentToDelete(null)}
+                className="rounded border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleRemoveAssignment()}
+                className="rounded bg-red-600 px-3 py-2 text-sm font-medium text-white hover:bg-red-500"
+              >
+                Eliminar
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   )
 }
@@ -363,17 +516,24 @@ const EquipmentBlocksTab = ({
   equipment,
   products,
   technicians,
+  canManage,
   onUpdate,
 }: {
   blocks: EquipmentBlock[]
   equipment: Equipment[]
   products: Product[]
   technicians: Profile[]
+  canManage: boolean
   onUpdate: (blocks: EquipmentBlock[]) => void
 }) => {
   const [showForm, setShowForm] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 10
+  const pagedBlocks = blocks.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
   const handleCreateBlock = async (formData: FormData) => {
+    setActionError(null)
     try {
       const equipmentId = formData.get('equipment_id') as string
       const blockedProfileId = formData.get('blocked_profile_id') as string
@@ -390,36 +550,44 @@ const EquipmentBlocksTab = ({
       onUpdate([...blocks, newBlock])
       setShowForm(false)
     } catch (err) {
-      console.error('Failed to create block:', err)
-      alert('Failed to create block')
+      console.error('No se pudo crear el bloqueo:', err)
+      setActionError('No se pudo crear el bloqueo')
     }
   }
 
   const handleToggleBlock = async (block: EquipmentBlock) => {
+    setActionError(null)
     try {
       const updated = await updateEquipmentBlock(block.id, {
         is_active: !block.is_active,
       })
       onUpdate(blocks.map(b => b.id === block.id ? updated : b))
     } catch (err) {
-      console.error('Failed to update block:', err)
-      alert('Failed to update block')
+      console.error('No se pudo actualizar el bloqueo:', err)
+      setActionError('No se pudo actualizar el bloqueo')
     }
   }
 
   return (
     <div className="space-y-6">
       <div className="flex items-center justify-between">
-        <h3 className="text-lg font-semibold text-slate-100">Equipment Blocks</h3>
-        <button
-          onClick={() => setShowForm(!showForm)}
-          className="rounded bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
-        >
-          {showForm ? 'Cancel' : 'New Block'}
-        </button>
+        <h3 className="text-lg font-semibold text-slate-100">Bloqueos de equipo</h3>
+        {canManage ? (
+          <button
+            onClick={() => setShowForm(!showForm)}
+            className="rounded bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+          >
+            {showForm ? 'Cancelar' : 'Nuevo bloqueo'}
+          </button>
+        ) : null}
       </div>
+      {actionError ? (
+        <p className="rounded border border-red-800 bg-red-900/30 px-3 py-2 text-sm text-red-300">
+          {actionError}
+        </p>
+      ) : null}
 
-      {showForm && (
+      {showForm && canManage && (
         <form
           onSubmit={(e) => {
             e.preventDefault()
@@ -429,18 +597,18 @@ const EquipmentBlocksTab = ({
         >
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <label className="block space-y-1">
-              <span className="text-sm font-medium text-slate-200">Equipment</span>
+              <span className="text-sm font-medium text-slate-200">Equipo</span>
               <select
                 name="equipment_id"
                 required
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
               >
-                <option value="">Select equipment</option>
+                <option value="">Selecciona equipo</option>
                 {equipment.map((item) => {
                   const product = products.find(p => p.id === item.product_id)
                   return (
                     <option key={item.id} value={item.id}>
-                      {product?.name ?? 'Unknown'} {item.barcode && `(${item.barcode})`}
+                      {product?.name ?? 'Desconocido'} {item.barcode && `(${item.barcode})`}
                     </option>
                   )
                 })}
@@ -448,12 +616,12 @@ const EquipmentBlocksTab = ({
             </label>
 
             <label className="block space-y-1">
-              <span className="text-sm font-medium text-slate-200">Blocked Technician (optional)</span>
+              <span className="text-sm font-medium text-slate-200">Técnico bloqueado (opcional)</span>
               <select
                 name="blocked_profile_id"
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
               >
-                <option value="">All technicians (global block)</option>
+                <option value="">Todos los técnicos (bloqueo global)</option>
                 {technicians.map((tech) => (
                   <option key={tech.id} value={tech.id}>
                     {tech.full_name}
@@ -463,18 +631,18 @@ const EquipmentBlocksTab = ({
             </label>
 
             <label className="block space-y-1 sm:col-span-2">
-              <span className="text-sm font-medium text-slate-200">Reason</span>
+              <span className="text-sm font-medium text-slate-200">Motivo</span>
               <textarea
                 name="reason"
                 required
                 rows={3}
                 className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
-                placeholder="Reason for blocking access"
+                placeholder="Motivo del bloqueo"
               />
             </label>
 
             <label className="block space-y-1">
-              <span className="text-sm font-medium text-slate-200">Expires At (optional)</span>
+              <span className="text-sm font-medium text-slate-200">Expira el (opcional)</span>
               <input
                 name="expires_at"
                 type="datetime-local"
@@ -489,13 +657,13 @@ const EquipmentBlocksTab = ({
               onClick={() => setShowForm(false)}
               className="rounded px-4 py-2 text-sm font-medium text-slate-300 hover:bg-slate-700"
             >
-              Cancel
+              Cancelar
             </button>
             <button
               type="submit"
               className="rounded bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
             >
-              Create Block
+              Crear bloqueo
             </button>
           </div>
         </form>
@@ -505,16 +673,16 @@ const EquipmentBlocksTab = ({
         <table className="w-full text-sm">
           <thead>
             <tr className="border-b border-slate-700">
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipment</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Blocked Technician</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Reason</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Expires</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Status</th>
-              <th className="px-3 py-2 text-left font-semibold text-slate-200">Actions</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipo</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Técnico bloqueado</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Motivo</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Expira</th>
+              <th className="px-3 py-2 text-left font-semibold text-slate-200">Estado</th>
+              {canManage ? <th className="px-3 py-2 text-left font-semibold text-slate-200">Acciones</th> : null}
             </tr>
           </thead>
           <tbody>
-            {blocks.map((block) => {
+            {pagedBlocks.map((block) => {
               const item = equipment.find(e => e.id === block.equipment_id)
               const product = item ? products.find(p => p.id === item.product_id) : null
               const blockedTech = block.blocked_profile_id
@@ -524,7 +692,7 @@ const EquipmentBlocksTab = ({
               return (
                 <tr key={block.id} className="border-b border-slate-700 hover:bg-slate-950">
                   <td className="px-3 py-2 text-slate-300">
-                    {product?.name ?? 'Unknown'} {item?.barcode && `(${item.barcode})`}
+                    {product?.name ?? 'Desconocido'} {item?.barcode && `(${item.barcode})`}
                   </td>
                   <td className="px-3 py-2 text-slate-300">
                     {blockedTech?.full_name ?? 'All Technicians'}
@@ -541,22 +709,30 @@ const EquipmentBlocksTab = ({
                           : 'bg-slate-700 text-slate-300'
                       }`}
                     >
-                      {block.is_active ? 'Active' : 'Inactive'}
+                      {block.is_active ? 'Activo' : 'Inactivo'}
                     </span>
                   </td>
-                  <td className="px-3 py-2">
-                    <button
-                      onClick={() => handleToggleBlock(block)}
-                      className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
-                    >
-                      {block.is_active ? 'Deactivate' : 'Activate'}
-                    </button>
-                  </td>
+                  {canManage ? (
+                    <td className="px-3 py-2">
+                      <button
+                        onClick={() => handleToggleBlock(block)}
+                        className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                      >
+                        {block.is_active ? 'Desactivar' : 'Activar'}
+                      </button>
+                    </td>
+                  ) : null}
                 </tr>
               )
             })}
           </tbody>
         </table>
+        <Pagination
+          page={page}
+          totalItems={blocks.length}
+          pageSize={PAGE_SIZE}
+          onPageChange={setPage}
+        />
       </div>
     </div>
   )
@@ -567,15 +743,24 @@ const JustificationRequestsTab = ({
   equipment,
   products,
   technicians,
+  technicianFilter,
+  canManage,
   onUpdate,
 }: {
   requests: JustificationRequest[]
   equipment: Equipment[]
   products: Product[]
   technicians: Profile[]
+  technicianFilter: string
+  canManage: boolean
   onUpdate: (requests: JustificationRequest[]) => void
 }) => {
+  const [pendingPage, setPendingPage] = useState(1)
+  const [completedPage, setCompletedPage] = useState(1)
+  const [requestError, setRequestError] = useState<string | null>(null)
+  const PAGE_SIZE = 8
   const handleUpdateRequest = async (request: JustificationRequest, status: 'approved' | 'denied', reviewNotes?: string) => {
+    setRequestError(null)
     try {
       const updated = await updateJustificationRequest(request.id, {
         status,
@@ -583,24 +768,34 @@ const JustificationRequestsTab = ({
       })
       onUpdate(requests.map(r => r.id === request.id ? updated : r))
     } catch (err) {
-      console.error('Failed to update request:', err)
-      alert('Failed to update request')
+      console.error('No se pudo actualizar la solicitud:', err)
+      setRequestError('No se pudo actualizar la solicitud')
     }
   }
 
-  const pendingRequests = requests.filter(r => r.status === 'pending')
-  const completedRequests = requests.filter(r => r.status !== 'pending')
+  const requestsByTechnician = technicianFilter
+    ? requests.filter((request) => request.requested_by_profile_id === technicianFilter || request.requested_to_profile_id === technicianFilter)
+    : requests
+  const pendingRequests = requestsByTechnician.filter(r => r.status === 'pending')
+  const completedRequests = requestsByTechnician.filter(r => r.status !== 'pending')
+  const pagedPendingRequests = pendingRequests.slice((pendingPage - 1) * PAGE_SIZE, pendingPage * PAGE_SIZE)
+  const pagedCompletedRequests = completedRequests.slice((completedPage - 1) * PAGE_SIZE, completedPage * PAGE_SIZE)
 
   return (
     <div className="space-y-6">
       <h3 className="text-lg font-semibold text-slate-100">Justification Requests</h3>
+      {requestError ? (
+        <p className="rounded border border-red-800 bg-red-900/30 px-3 py-2 text-sm text-red-300">
+          {requestError}
+        </p>
+      ) : null}
 
       {/* Pending Requests */}
       {pendingRequests.length > 0 && (
         <div>
-          <h4 className="mb-3 font-medium text-slate-200">Pending Requests</h4>
+          <h4 className="mb-3 font-medium text-slate-200">Solicitudes pendientes</h4>
           <div className="space-y-4">
-            {pendingRequests.map((request) => {
+            {pagedPendingRequests.map((request) => {
               const item = equipment.find(e => e.id === request.equipment_id)
               const product = item ? products.find(p => p.id === item.product_id) : null
               const requester = technicians.find(t => t.id === request.requested_by_profile_id)
@@ -610,27 +805,27 @@ const JustificationRequestsTab = ({
                 <div key={request.id} className="rounded border border-slate-700 bg-slate-800 p-4">
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
-                      <p className="text-sm text-slate-400">Equipment</p>
+                      <p className="text-sm text-slate-400">Equipo</p>
                       <p className="text-slate-200">
-                        {product?.name ?? 'Unknown'} {item?.barcode && `(${item.barcode})`}
+                        {product?.name ?? 'Desconocido'} {item?.barcode && `(${item.barcode})`}
                       </p>
                     </div>
                     <div>
-                      <p className="text-sm text-slate-400">Requester</p>
-                      <p className="text-slate-200">{requester?.full_name ?? 'Unknown'}</p>
+                      <p className="text-sm text-slate-400">Solicitante</p>
+                      <p className="text-slate-200">{requester?.full_name ?? 'Desconocido'}</p>
                     </div>
                     <div>
-                      <p className="text-sm text-slate-400">Reviewer</p>
-                      <p className="text-slate-200">{reviewer?.full_name ?? 'Unknown'}</p>
+                      <p className="text-sm text-slate-400">Revisor</p>
+                      <p className="text-slate-200">{reviewer?.full_name ?? 'Desconocido'}</p>
                     </div>
                     <div>
-                      <p className="text-sm text-slate-400">Requested</p>
+                      <p className="text-sm text-slate-400">Solicitada</p>
                       <p className="text-slate-200">{new Date(request.created_at).toLocaleDateString()}</p>
                     </div>
                   </div>
 
                   <div className="mt-4">
-                    <p className="text-sm text-slate-400">Reason</p>
+                    <p className="text-sm text-slate-400">Motivo</p>
                     <p className="text-slate-200">{request.reason}</p>
                   </div>
 
@@ -641,43 +836,51 @@ const JustificationRequestsTab = ({
                     </div>
                   )}
 
-                  <div className="mt-4 flex space-x-3">
-                    <button
-                      onClick={() => handleUpdateRequest(request, 'approved')}
-                      className="rounded bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
-                    >
-                      Approve
-                    </button>
-                    <button
-                      onClick={() => handleUpdateRequest(request, 'denied')}
-                      className="rounded bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
-                    >
-                      Deny
-                    </button>
-                  </div>
+                  {canManage ? (
+                    <div className="mt-4 flex space-x-3">
+                      <button
+                        onClick={() => handleUpdateRequest(request, 'approved')}
+                        className="rounded bg-emerald-600 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-700"
+                      >
+                        Aprobar
+                      </button>
+                      <button
+                        onClick={() => handleUpdateRequest(request, 'denied')}
+                        className="rounded bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700"
+                      >
+                        Denegar
+                      </button>
+                    </div>
+                  ) : null}
                 </div>
               )
             })}
           </div>
+          <Pagination
+            page={pendingPage}
+            totalItems={pendingRequests.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPendingPage}
+          />
         </div>
       )}
 
       {/* Completed Requests */}
       {completedRequests.length > 0 && (
         <div>
-          <h4 className="mb-3 font-medium text-slate-200">Completed Requests</h4>
+          <h4 className="mb-3 font-medium text-slate-200">Solicitudes completadas</h4>
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
                 <tr className="border-b border-slate-700">
-                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipment</th>
-                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Requester</th>
-                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Status</th>
-                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Reviewed</th>
+                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Equipo</th>
+                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Solicitante</th>
+                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Estado</th>
+                  <th className="px-3 py-2 text-left font-semibold text-slate-200">Revisada</th>
                 </tr>
               </thead>
               <tbody>
-                {completedRequests.map((request) => {
+                {pagedCompletedRequests.map((request) => {
                   const item = equipment.find(e => e.id === request.equipment_id)
                   const product = item ? products.find(p => p.id === item.product_id) : null
                   const requester = technicians.find(t => t.id === request.requested_by_profile_id)
@@ -685,10 +888,10 @@ const JustificationRequestsTab = ({
                   return (
                     <tr key={request.id} className="border-b border-slate-700 hover:bg-slate-950">
                       <td className="px-3 py-2 text-slate-300">
-                        {product?.name ?? 'Unknown'} {item?.barcode && `(${item.barcode})`}
+                        {product?.name ?? 'Desconocido'} {item?.barcode && `(${item.barcode})`}
                       </td>
                       <td className="px-3 py-2 text-slate-300">
-                        {requester?.full_name ?? 'Unknown'}
+                        {requester?.full_name ?? 'Desconocido'}
                       </td>
                       <td className="px-3 py-2">
                         <span
@@ -709,12 +912,18 @@ const JustificationRequestsTab = ({
                 })}
               </tbody>
             </table>
+            <Pagination
+              page={completedPage}
+              totalItems={completedRequests.length}
+              pageSize={PAGE_SIZE}
+              onPageChange={setCompletedPage}
+            />
           </div>
         </div>
       )}
 
       {requests.length === 0 && (
-        <p className="text-slate-400">No justification requests found.</p>
+        <p className="text-slate-400">No se encontraron solicitudes de justificación.</p>
       )}
     </div>
   )
@@ -726,28 +935,41 @@ const EquipmentTimelineTab = ({
   assignments,
   blocks,
   requests,
+  technicianFilter,
+  technicians,
 }: {
   equipment: Equipment[]
   products: Product[]
   assignments: TechnicianAssignment[]
   blocks: EquipmentBlock[]
   requests: JustificationRequest[]
+  technicianFilter: string
+  technicians: Profile[]
 }) => {
   const [selectedEquipment, setSelectedEquipment] = useState<string>('')
+  const [page, setPage] = useState(1)
+  const PAGE_SIZE = 8
 
   const selectedItem = equipment.find(e => e.id === selectedEquipment)
   const selectedProduct = selectedItem ? products.find(p => p.id === selectedItem.product_id) : null
+  const filteredEquipmentIds = technicianFilter
+    ? new Set(assignments.filter((a) => a.technician_profile_id === technicianFilter).map((a) => a.equipment_id))
+    : null
+  const filteredEquipment = filteredEquipmentIds
+    ? equipment.filter((item) => filteredEquipmentIds.has(item.id))
+    : equipment
 
   // Get timeline events for selected equipment
   const timelineEvents = selectedEquipment ? [
     // Assignments
     ...assignments
       .filter(a => a.equipment_id === selectedEquipment)
+      .filter((a) => !technicianFilter || a.technician_profile_id === technicianFilter)
       .map(a => ({
         type: 'assignment' as const,
         date: a.assigned_at,
-        title: `Assigned to technician`,
-        description: a.notes || 'Technician assignment created',
+        title: 'Asignado a técnico',
+        description: `${technicians.find((t) => t.id === a.technician_profile_id)?.full_name ?? 'Técnico desconocido'} · ${a.notes || 'Asignación de técnico creada'}`,
         status: a.is_active ? 'active' : 'inactive',
       })),
 
@@ -757,7 +979,7 @@ const EquipmentTimelineTab = ({
       .map(b => ({
         type: 'block' as const,
         date: b.created_at,
-        title: `Access blocked`,
+        title: 'Acceso bloqueado',
         description: b.reason,
         status: b.is_active ? 'active' : 'expired',
         expires: b.expires_at,
@@ -769,31 +991,32 @@ const EquipmentTimelineTab = ({
       .map(r => ({
         type: 'request' as const,
         date: r.created_at,
-        title: `Justification ${r.status}`,
+        title: `Justificación ${r.status}`,
         description: r.reason,
         status: r.status,
         reviewed: r.reviewed_at,
       })),
   ].sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime()) : []
+  const pagedTimelineEvents = timelineEvents.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
   return (
     <div className="space-y-6">
-      <h3 className="text-lg font-semibold text-slate-100">Equipment Lifecycle Timeline</h3>
+      <h3 className="text-lg font-semibold text-slate-100">Historial de ciclo de vida del equipo</h3>
 
       <div>
         <label className="block space-y-1">
-          <span className="text-sm font-medium text-slate-200">Select Equipment</span>
+          <span className="text-sm font-medium text-slate-200">Seleccionar equipo</span>
           <select
             value={selectedEquipment}
             onChange={(e) => setSelectedEquipment(e.target.value)}
             className="w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200 sm:max-w-md"
           >
-            <option value="">Select equipment to view timeline</option>
-            {equipment.map((item) => {
+            <option value="">Selecciona equipo para ver historial</option>
+            {filteredEquipment.map((item) => {
               const product = products.find(p => p.id === item.product_id)
               return (
                 <option key={item.id} value={item.id}>
-                  {product?.name ?? 'Unknown'} {item.barcode && `(${item.barcode})`}
+                  {product?.name ?? 'Desconocido'} {item.barcode && `(${item.barcode})`}
                 </option>
               )
             })}
@@ -804,15 +1027,15 @@ const EquipmentTimelineTab = ({
       {selectedEquipment && selectedItem && (
         <div className="rounded border border-slate-700 bg-slate-800 p-4">
           <h4 className="font-medium text-slate-200">
-            Timeline for {selectedProduct?.name ?? 'Unknown Equipment'}
+            Historial de {selectedProduct?.name ?? 'Equipo desconocido'}
             {selectedItem.barcode && ` (${selectedItem.barcode})`}
           </h4>
 
           {timelineEvents.length === 0 ? (
-            <p className="mt-4 text-slate-400">No timeline events found.</p>
+            <p className="mt-4 text-slate-400">No se encontraron eventos en el historial.</p>
           ) : (
             <div className="mt-4 space-y-4">
-              {timelineEvents.map((event, index) => (
+              {pagedTimelineEvents.map((event, index) => (
                 <div key={index} className="flex space-x-4">
                   <div className="flex flex-col items-center">
                     <div
@@ -824,7 +1047,7 @@ const EquipmentTimelineTab = ({
                             : 'bg-yellow-500'
                       }`}
                     />
-                    {index < timelineEvents.length - 1 && (
+                    {index < pagedTimelineEvents.length - 1 && (
                       <div className="mt-2 h-8 w-px bg-slate-600" />
                     )}
                   </div>
@@ -847,13 +1070,13 @@ const EquipmentTimelineTab = ({
 
                     <p className="text-sm text-slate-400">{event.description}</p>
 
-                    <div className="mt-1 flex items-center space-x-4 text-xs text-slate-500">
+                    <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                       <span>{new Date(event.date).toLocaleString()}</span>
                       {event.type === 'block' && event.expires && (
-                        <span>Expires: {new Date(event.expires).toLocaleString()}</span>
+                        <span>Expira: {new Date(event.expires).toLocaleString()}</span>
                       )}
                       {event.type === 'request' && event.reviewed && (
-                        <span>Reviewed: {new Date(event.reviewed).toLocaleString()}</span>
+                        <span>Revisada: {new Date(event.reviewed).toLocaleString()}</span>
                       )}
                     </div>
                   </div>
@@ -861,6 +1084,12 @@ const EquipmentTimelineTab = ({
               ))}
             </div>
           )}
+          <Pagination
+            page={page}
+            totalItems={timelineEvents.length}
+            pageSize={PAGE_SIZE}
+            onPageChange={setPage}
+          />
         </div>
       )}
     </div>

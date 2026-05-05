@@ -8,6 +8,8 @@ import type {
   EquipmentBlock,
   JustificationRequest,
   JustificationRequestStatus,
+  LowStockAlert,
+  StockThreshold,
 } from '../types'
 
 // Products
@@ -30,21 +32,71 @@ export const createProduct = async (payload: {
   description?: string
   sku: string
 }): Promise<Product> => {
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser()
+
+  if (userError || !user) {
+    throw new Error('No autenticado')
+  }
+
   const { data, error } = await supabase
     .from('products')
     .insert({
       name: payload.name,
-      description: payload.description,
-      sku: payload.sku,
+      description: payload.description ?? null,
+      sku: payload.sku.trim(),
+      created_by: user.id,
     })
     .select()
     .single()
 
   if (error) {
+    if (error.code === '23505' && String(error.message).toLowerCase().includes('sku')) {
+      throw new Error('El SKU ya está registrado. Captura uno diferente.')
+    }
     throw error
   }
 
   return data
+}
+
+export const updateProduct = async (
+  productId: string,
+  payload: { name: string; sku: string; description?: string },
+): Promise<Product> => {
+  const { data, error } = await supabase
+    .from('products')
+    .update({
+      name: payload.name.trim(),
+      sku: payload.sku.trim(),
+      description: payload.description?.trim() ? payload.description.trim() : null,
+      updated_at: new Date().toISOString(),
+    })
+    .eq('id', productId)
+    .select()
+    .single()
+
+  if (error) {
+    if (error.code === '23505' && String(error.message).toLowerCase().includes('sku')) {
+      throw new Error('El SKU ya está registrado. Captura uno diferente.')
+    }
+    throw error
+  }
+
+  return data
+}
+
+export const deleteProduct = async (productId: string): Promise<void> => {
+  const { error } = await supabase
+    .from('products')
+    .update({ is_active: false })
+    .eq('id', productId)
+
+  if (error) {
+    throw error
+  }
 }
 
 // Equipment
@@ -107,6 +159,105 @@ export const createEquipment = async (payload: {
   return data
 }
 
+export const adjustNonSerializedStockQuantity = async (payload: {
+  product_id: string
+  office_id?: string | null
+  target_quantity: number
+}): Promise<{ previous_quantity: number; new_quantity: number }> => {
+  const targetQuantity = Math.max(0, Math.floor(payload.target_quantity))
+  let baseQuery = supabase
+    .from('equipment')
+    .select('id', { count: 'exact' })
+    .eq('product_id', payload.product_id)
+    .eq('is_active', true)
+    .eq('status', 'in-stock')
+    .is('barcode', null)
+    .is('serial_number', null)
+
+  baseQuery = payload.office_id
+    ? baseQuery.eq('office_id', payload.office_id)
+    : baseQuery.is('office_id', null)
+
+  const { data: currentRows, count, error: countError } = await baseQuery
+
+  if (countError) {
+    throw countError
+  }
+
+  const currentQuantity = count ?? currentRows?.length ?? 0
+
+  if (targetQuantity === currentQuantity) {
+    return { previous_quantity: currentQuantity, new_quantity: currentQuantity }
+  }
+
+  if (targetQuantity > currentQuantity) {
+    const delta = targetQuantity - currentQuantity
+    const insertRows = Array.from({ length: delta }).map(() => ({
+      product_id: payload.product_id,
+      office_id: payload.office_id ?? null,
+      status: 'in-stock',
+      is_active: true,
+      barcode: null,
+      serial_number: null,
+      assigned_to_profile_id: null,
+      assigned_at: null,
+    }))
+
+    const { error: insertError } = await supabase.from('equipment').insert(insertRows)
+    if (insertError) {
+      throw insertError
+    }
+    return { previous_quantity: currentQuantity, new_quantity: targetQuantity }
+  }
+
+  const toArchive = currentQuantity - targetQuantity
+  const { data: rowsToArchive, error: rowsError } = await (payload.office_id
+    ? supabase
+      .from('equipment')
+      .select('id')
+      .eq('product_id', payload.product_id)
+      .eq('office_id', payload.office_id)
+      .eq('is_active', true)
+      .eq('status', 'in-stock')
+      .is('barcode', null)
+      .is('serial_number', null)
+      .order('created_at', { ascending: false })
+      .limit(toArchive)
+    : supabase
+      .from('equipment')
+      .select('id')
+      .is('office_id', null)
+      .eq('product_id', payload.product_id)
+      .eq('is_active', true)
+      .eq('status', 'in-stock')
+      .is('barcode', null)
+      .is('serial_number', null)
+      .order('created_at', { ascending: false })
+      .limit(toArchive))
+
+  if (rowsError) {
+    throw rowsError
+  }
+
+  const ids = (rowsToArchive ?? []).map((row) => row.id)
+  if (ids.length > 0) {
+    const { error: archiveError } = await supabase
+      .from('equipment')
+      .update({
+        is_active: false,
+        status: 'archived',
+        updated_at: new Date().toISOString(),
+      })
+      .in('id', ids)
+
+    if (archiveError) {
+      throw archiveError
+    }
+  }
+
+  return { previous_quantity: currentQuantity, new_quantity: targetQuantity }
+}
+
 export const updateEquipmentStatus = async (
   equipmentId: string,
   fromStatus: EquipmentStatus,
@@ -115,6 +266,8 @@ export const updateEquipmentStatus = async (
     assigned_to_profile_id?: string | null
     assigned_at?: string | null
     notes?: string
+    office_id?: string | null
+    client_id?: string | null
   },
 ): Promise<{ equipment: Equipment; movement: EquipmentMovement }> => {
   // Get current user
@@ -145,6 +298,8 @@ export const updateEquipmentStatus = async (
       status: toStatus,
       assigned_to_profile_id: updateData.assigned_to_profile_id ?? null,
       assigned_at: updateData.assigned_at ?? null,
+      office_id: updateData.office_id === undefined ? undefined : updateData.office_id,
+      client_id: updateData.client_id === undefined ? undefined : updateData.client_id,
     })
     .eq('id', equipmentId)
     .select()
@@ -195,6 +350,17 @@ export const fetchEquipmentMovements = async (
   return data ?? []
 }
 
+export const deleteEquipmentMovement = async (movementId: string): Promise<void> => {
+  const { error } = await supabase
+    .from('equipment_movements')
+    .delete()
+    .eq('id', movementId)
+
+  if (error) {
+    throw error
+  }
+}
+
 // Phase 3 - Technician Control functions
 
 // Technician Assignments
@@ -235,12 +401,22 @@ export const createTechnicianAssignment = async (payload: {
   equipment_id: string
   notes?: string
 }): Promise<TechnicianAssignment> => {
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser()
+
+  if (userError || !user) {
+    throw new Error('Not authenticated')
+  }
+
   const { data, error } = await supabase
     .from('technician_assignments')
     .insert({
       technician_profile_id: payload.technician_profile_id,
       equipment_id: payload.equipment_id,
-      notes: payload.notes,
+      assigned_by_profile_id: user.id,
+      notes: payload.notes ?? null,
     })
     .select()
     .single()
@@ -250,6 +426,73 @@ export const createTechnicianAssignment = async (payload: {
   }
 
   return data
+}
+
+export const upsertStockThreshold = async (payload: {
+  office_id: string
+  product_id: string
+  min_quantity: number
+}): Promise<StockThreshold> => {
+  const {
+    data: { user },
+    error: userError,
+  } = await supabase.auth.getUser()
+
+  if (userError || !user) {
+    throw new Error('Not authenticated')
+  }
+
+  const { data, error } = await supabase
+    .from('stock_thresholds')
+    .upsert({
+      office_id: payload.office_id,
+      product_id: payload.product_id,
+      min_quantity: payload.min_quantity,
+      created_by_profile_id: user.id,
+      updated_at: new Date().toISOString(),
+    }, { onConflict: 'office_id,product_id' })
+    .select()
+    .single()
+
+  if (error) {
+    throw error
+  }
+
+  return data
+}
+
+export const deleteStockThreshold = async (payload: {
+  office_id: string
+  product_id: string
+}): Promise<void> => {
+  const { error } = await supabase
+    .from('stock_thresholds')
+    .delete()
+    .eq('office_id', payload.office_id)
+    .eq('product_id', payload.product_id)
+
+  if (error) {
+    throw error
+  }
+}
+
+export const fetchLowStockAlerts = async (officeId?: string): Promise<LowStockAlert[]> => {
+  let query = supabase
+    .from('v_low_stock_alerts')
+    .select('*')
+    .eq('is_below_threshold', true)
+    .order('shortage', { ascending: false })
+
+  if (officeId) {
+    query = query.eq('office_id', officeId)
+  }
+
+  const { data, error } = await query
+  if (error) {
+    throw error
+  }
+
+  return (data as LowStockAlert[]) ?? []
 }
 
 export const updateTechnicianAssignment = async (

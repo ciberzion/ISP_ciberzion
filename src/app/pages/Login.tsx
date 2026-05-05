@@ -36,7 +36,7 @@ export const LoginPage = () => {
     try {
       await signInWithPassword(values.email, values.password)
     } catch (error) {
-      const message = error instanceof Error ? error.message : 'Unable to sign in'
+      const message = error instanceof Error ? error.message : 'No se pudo iniciar sesión'
       setAuthError(message)
     } finally {
       setIsSubmitting(false)
@@ -45,14 +45,14 @@ export const LoginPage = () => {
 
   return (
     <main className="mx-auto flex min-h-screen w-full max-w-md flex-col justify-center px-6">
-      <h1 className="text-3xl font-semibold text-white">Login</h1>
-      <p className="mt-2 text-sm text-slate-300">Email + password only (Phase 1 rule).</p>
+      <h1 className="text-3xl font-semibold text-white">Iniciar sesión</h1>
+      <p className="mt-2 text-sm text-slate-300">Solo correo y contraseña (regla de Fase 1).</p>
       <form
         className="mt-8 space-y-4 rounded border border-slate-800 bg-slate-900 p-6"
         onSubmit={form.handleSubmit(onSubmit)}
       >
         <label className="block space-y-1 text-sm">
-          <span>Email</span>
+          <span>Correo</span>
           <input
             type="email"
             className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
@@ -60,7 +60,7 @@ export const LoginPage = () => {
           />
         </label>
         <label className="block space-y-1 text-sm">
-          <span>Password</span>
+          <span>Contraseña</span>
           <input
             type="password"
             className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
@@ -73,13 +73,18 @@ export const LoginPage = () => {
           disabled={isSubmitting}
           className="w-full rounded bg-indigo-600 px-3 py-2 font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
         >
-          {isSubmitting ? 'Signing in...' : 'Login'}
+          {isSubmitting ? 'Iniciando sesión...' : 'Entrar'}
         </button>
       </form>
+      <p className="mt-3 text-sm text-slate-300">
+        <Link className="text-indigo-400 hover:text-indigo-300" to="/forgot-password">
+          ¿Olvidaste tu contraseña?
+        </Link>
+      </p>
       <p className="mt-4 text-sm text-slate-300">
-        Need an account?{' '}
+        ¿Necesitas una cuenta?{' '}
         <Link className="text-indigo-400 hover:text-indigo-300" to="/register">
-          Create account
+          Crear cuenta
         </Link>
       </p>
     </main>

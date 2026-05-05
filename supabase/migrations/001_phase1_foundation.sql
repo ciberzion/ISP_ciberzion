@@ -133,3 +133,38 @@ create policy "offices_write_superuser"
   to authenticated
   using (private.current_role() = 'superuser')
   with check (private.current_role() = 'superuser');
+
+-- Base grants (required in addition to RLS policies)
+grant usage on schema public to anon, authenticated, service_role;
+grant select on public.offices to authenticated;
+grant select, insert, update on public.profiles to authenticated;
+
+-- ---------------------------------------------------------------------------
+-- Phase 1 extension: auto-create profiles on auth.users insert
+-- (merged from former 002_phase1_auto_profile_trigger.sql)
+-- ---------------------------------------------------------------------------
+create or replace function public.handle_new_user()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  user_role text;
+  user_full_name text;
+begin
+  user_role := coalesce(new.raw_user_meta_data->>'role', 'user');
+  user_full_name := coalesce(new.raw_user_meta_data->>'full_name', new.email);
+
+  insert into public.profiles (id, full_name, email, role, is_active)
+  values (new.id, user_full_name, new.email, user_role, true);
+
+  return new;
+end;
+$$;
+
+drop trigger if exists on_auth_user_created on auth.users;
+create trigger on_auth_user_created
+  after insert on auth.users
+  for each row
+  execute function public.handle_new_user();

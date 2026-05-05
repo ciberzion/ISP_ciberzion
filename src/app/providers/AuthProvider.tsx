@@ -41,7 +41,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const {
       data: { subscription },
-    } = supabase.auth.onAuthStateChange((_event, currentSession) => {
+    } = supabase.auth.onAuthStateChange((event, currentSession) => {
+      if (event === 'PASSWORD_RECOVERY' && typeof window !== 'undefined') {
+        if (window.location.pathname !== '/reset-password') {
+          window.location.replace('/reset-password')
+        }
+      }
       setSession(currentSession)
       if (!currentSession) {
         setProfile(null)

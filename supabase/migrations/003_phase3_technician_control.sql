@@ -250,3 +250,99 @@ create policy "justification_requests_update_supervisor_plus"
       )
     )
   );
+
+-- ---------------------------------------------------------------------------
+-- Phase 3 extension: hard assignment limits and unresolved-item blocking
+-- (merged from former 012_phase3_assignment_limits_and_hard_block.sql)
+-- ---------------------------------------------------------------------------
+create table if not exists public.technician_assignment_limits (
+  id uuid primary key default gen_random_uuid(),
+  office_id uuid not null references public.offices(id) on delete cascade,
+  max_active_assignments integer not null default 5 check (max_active_assignments >= 1),
+  created_by_profile_id uuid not null references public.profiles(id) on delete restrict,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (office_id)
+);
+
+alter table public.technician_assignment_limits enable row level security;
+
+create policy "assignment_limits_select_own_office"
+  on public.technician_assignment_limits
+  for select
+  to authenticated
+  using (office_id = private.current_office_id() or private.current_role() = 'superuser');
+
+create policy "assignment_limits_write_admin_plus"
+  on public.technician_assignment_limits
+  for all
+  to authenticated
+  using (
+    private.current_role() in ('superuser', 'admin', 'supervisor')
+    and (office_id = private.current_office_id() or private.current_role() = 'superuser')
+  )
+  with check (
+    private.current_role() in ('superuser', 'admin', 'supervisor')
+    and (office_id = private.current_office_id() or private.current_role() = 'superuser')
+  );
+
+create or replace function public.enforce_technician_assignment_rules()
+returns trigger
+language plpgsql
+security definer
+set search_path = public
+as $$
+declare
+  v_tech_office uuid;
+  v_limit integer := 5;
+  v_active_count integer := 0;
+  v_unresolved_count integer := 0;
+begin
+  if new.is_active is not true then
+    return new;
+  end if;
+
+  select p.office_id into v_tech_office
+  from public.profiles p
+  where p.id = new.technician_profile_id;
+
+  if v_tech_office is not null then
+    select tal.max_active_assignments into v_limit
+    from public.technician_assignment_limits tal
+    where tal.office_id = v_tech_office;
+  end if;
+  if v_limit is null then v_limit := 5; end if;
+
+  select count(*) into v_active_count
+  from public.technician_assignments ta
+  where ta.technician_profile_id = new.technician_profile_id
+    and ta.is_active = true
+    and ta.id <> coalesce(new.id, '00000000-0000-0000-0000-000000000000'::uuid);
+
+  if v_active_count >= v_limit then
+    raise exception 'ASSIGNMENT_LIMIT_REACHED: Technician has % active assignments (max %).',
+      v_active_count, v_limit;
+  end if;
+
+  select count(*) into v_unresolved_count
+  from public.technician_assignments ta
+  join public.equipment e on e.id = ta.equipment_id
+  where ta.technician_profile_id = new.technician_profile_id
+    and ta.is_active = true
+    and ta.id <> coalesce(new.id, '00000000-0000-0000-0000-000000000000'::uuid)
+    and e.status not in ('assigned-client', 'used-maintenance');
+
+  if v_unresolved_count > 0 then
+    raise exception 'UNRESOLVED_ASSIGNMENTS: Technician has % unresolved assignments. Require justification and status update first.',
+      v_unresolved_count;
+  end if;
+
+  return new;
+end;
+$$;
+
+drop trigger if exists technician_assignment_rules_trigger on public.technician_assignments;
+create trigger technician_assignment_rules_trigger
+  before insert or update of is_active, technician_profile_id, equipment_id on public.technician_assignments
+  for each row
+  execute function public.enforce_technician_assignment_rules();
