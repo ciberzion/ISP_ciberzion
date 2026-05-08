@@ -49,6 +49,7 @@ const MOVEMENT_DEFINITIONS: Record<MovementType, {
 
 interface EquipmentWithProduct extends Equipment {
   product?: Product & { name: string; sku: string }
+  office?: { id: string; code: string; name: string } | null
 }
 
 interface ToastMsg {
@@ -119,7 +120,7 @@ export const ScanPage = () => {
   }, [])
 
   useEffect(() => {
-    // Non-superuser operations are restricted to their profile office by RLS.
+    // Supervisors default office for new stock; admin/superuser pick office; RLS allows admin company-wide.
     if (!profile || isGlobalOperator) return
     setSelectedOfficeId(profile.office_id ?? '')
   }, [profile, isGlobalOperator])
@@ -187,7 +188,7 @@ export const ScanPage = () => {
     try {
       const { data, error } = await supabase
         .from('equipment')
-        .select('*, product:product_id(id, name, sku)')
+        .select('*, product:product_id(id, name, sku), office:office_id(id, code, name)')
         .or(`barcode.eq.${trimmed},serial_number.eq.${trimmed}`)
         .maybeSingle()
 
@@ -495,6 +496,12 @@ export const ScanPage = () => {
               <p className="mt-0.5 font-mono text-xs text-slate-400">
                 {equipment.barcode ?? '—'} · SN: {equipment.serial_number ?? '—'}
               </p>
+              {equipment.office ? (
+                <p className="mt-1 text-xs text-slate-300">
+                  <span className="font-semibold text-slate-400">Oficina inventario:</span>{' '}
+                  {equipment.office.code ?? '—'} — {equipment.office.name ?? '—'}
+                </p>
+              ) : null}
             </div>
             <div className="space-y-2 text-right">
               <span className={`inline-flex rounded-full px-3 py-1 text-xs font-bold text-white ${EQUIPMENT_STATUS_COLORS[currentOperationalStatus ?? equipment.status]}`}>

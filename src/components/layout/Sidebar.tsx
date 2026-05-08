@@ -31,15 +31,19 @@ const navItems = [
 
 export const Sidebar = ({
   profile,
+  loginEmail,
   isOpen,
   onClose,
 }: {
   profile: Profile | null
+  /** Auth login email (session); shown next to role, e.g. ADMIN-user@corp.com */
+  loginEmail?: string | null
   isOpen: boolean
   onClose: () => void
 }) => {
   const { pathname } = useLocation()
   const role = profile?.role
+  const badgeEmail = (loginEmail?.trim() || profile?.email?.trim()) ?? ''
 
   const visibleNavItems = navItems.filter((item) => {
     if (item.to === '/dashboard') return role ? canAccessDashboard(role) : false
@@ -74,8 +78,20 @@ export const Sidebar = ({
         <div className="mb-4 flex items-center justify-between">
           <h1 className="text-lg font-semibold text-slate-100">ISP Ops</h1>
         </div>
-        <p className="mb-6 text-xs uppercase tracking-wide text-slate-400">
-          {profile?.role ?? 'invitado'}
+        <p className="mb-6 break-all text-xs text-slate-400">
+          {profile?.role ? (
+            <>
+              <span className="font-semibold uppercase tracking-wide">{profile.role}</span>
+              {badgeEmail ? (
+                <>
+                  <span>-</span>
+                  <span className="normal-case">{badgeEmail}</span>
+                </>
+              ) : null}
+            </>
+          ) : (
+            <span className="uppercase tracking-wide">invitado</span>
+          )}
         </p>
 
         <nav className="space-y-2 pb-16">
