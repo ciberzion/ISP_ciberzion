@@ -4,7 +4,7 @@ import { useCurrentUser } from '../../hooks/useCurrentUser'
 import { Sidebar } from '../../components/layout/Sidebar'
 
 export const AppLayout = () => {
-  const { profile } = useCurrentUser()
+  const { profile, session } = useCurrentUser()
   const [isSidebarOpen, setIsSidebarOpen] = useState(false)
   const touchStartX = useRef<number | null>(null)
 
@@ -40,6 +40,7 @@ export const AppLayout = () => {
     >
       <Sidebar
         profile={profile}
+        loginEmail={session?.user?.email ?? profile?.email}
         isOpen={isSidebarOpen}
         onClose={() => setIsSidebarOpen(false)}
       />
