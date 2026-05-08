@@ -3,7 +3,7 @@ import { useCurrentUser } from '../../hooks/useCurrentUser'
 import { supabase } from '../../lib/supabase'
 import { createEquipment, fetchProducts, updateEquipmentStatus } from '../../lib/inventory'
 import { fetchOffices, type Office } from '../../lib/offices'
-import type { Client, Equipment, EquipmentMovement, EquipmentStatus, Product } from '../../types'
+import type { Equipment, EquipmentMovement, EquipmentStatus, Product } from '../../types'
 import { EQUIPMENT_STATUS_LABELS, EQUIPMENT_STATUS_COLORS } from '../../types'
 
 type MovementType =
@@ -34,7 +34,7 @@ const MOVEMENT_DEFINITIONS: Record<MovementType, {
 }> = {
   entrada_proveedor: { label: 'Entrada - Equipo nuevo', selectableStatuses: LIFE_CYCLE_STATUS_OPTIONS, notePrefix: 'Entrada proveedor' },
   entrada_recuperado: { label: 'Entrada - Equipo recuperado', selectableStatuses: STOCK_REENTRY_STATUS_OPTIONS, notePrefix: 'Entrada recuperado' },
-  asignado_usuario: { label: 'Asignado - Cliente', fixedToStatus: 'assigned-client', notePrefix: 'Asignado cliente' },
+  asignado_usuario: { label: 'Asignado a cliente', fixedToStatus: 'assigned-client', notePrefix: 'Asignado cliente' },
   asignado_uso_interno: { label: 'Asignado - Uso interno', fixedToStatus: 'used-maintenance', notePrefix: 'Asignado uso interno' },
   asignado_tecnico: { label: 'Asignado - Técnico', fixedToStatus: 'assigned-technician', notePrefix: 'Asignado técnico' },
   salida_venta: { label: 'Salida - Venta de equipo', fixedToStatus: 'archived', requiresNote: true, notePrefix: 'Salida venta' },
@@ -69,7 +69,6 @@ export const ScanPage = () => {
   const [movementHistory, setMovementHistory] = useState<EquipmentMovement[]>([])
   const [products, setProducts] = useState<Product[]>([])
   const [offices, setOffices] = useState<Office[]>([])
-  const [clients, setClients] = useState<Client[]>([])
   const [isFetching, setIsFetching] = useState(false)
   const [fetchError, setFetchError] = useState<string | null>(null)
   const [isNewEquipmentFlow, setIsNewEquipmentFlow] = useState(false)
@@ -78,7 +77,7 @@ export const ScanPage = () => {
   const [selectedDestinationOffice, setSelectedDestinationOffice] = useState('')
   const [selectedProductId, setSelectedProductId] = useState('')
   const [selectedOfficeId, setSelectedOfficeId] = useState('')
-  const [selectedClientId, setSelectedClientId] = useState('')
+  const [selectedClientName, setSelectedClientName] = useState('')
   const [note, setNote] = useState('')
   const [newEquipmentObservation, setNewEquipmentObservation] = useState('')
   const [isApplying, setIsApplying] = useState(false)
@@ -87,6 +86,13 @@ export const ScanPage = () => {
   const toastCounter = useRef(0)
 
   const canAccess = profile?.role && ['superuser', 'admin', 'supervisor'].includes(profile.role)
+  const isGlobalOperator = profile?.role === 'superuser' || profile?.role === 'admin'
+  const scopedOffices = useMemo(() => {
+    if (!profile) return offices
+    if (isGlobalOperator) return offices
+    return offices.filter((office) => office.id === profile.office_id)
+  }, [offices, profile, isGlobalOperator])
+  const hasOperationalOffice = isGlobalOperator || Boolean(profile?.office_id)
 
   const pushToast = (text: string, type: 'success' | 'error') => {
     const id = ++toastCounter.current
@@ -105,30 +111,22 @@ export const ScanPage = () => {
         const [productsData, officesData] = await Promise.all([fetchProducts(), fetchOffices()])
         setProducts(productsData)
         setOffices(officesData.filter((office) => office.is_active))
-        const clientsQuery = supabase
-          .from('clients')
-          .select('*')
-          .eq('is_active', true)
-          .order('full_name', { ascending: true })
-        const scopedClientsQuery = profile?.role === 'superuser' || !profile?.office_id
-          ? clientsQuery
-          : clientsQuery.eq('office_id', profile.office_id)
-        const { data: clientsData } = await scopedClientsQuery
-        setClients((clientsData as Client[] | null) ?? [])
       } catch {
         // Non blocking for scan flow.
       }
     }
     void loadCatalogs()
-  }, [profile?.office_id, profile?.role])
+  }, [])
+
+  useEffect(() => {
+    // Non-superuser operations are restricted to their profile office by RLS.
+    if (!profile || isGlobalOperator) return
+    setSelectedOfficeId(profile.office_id ?? '')
+  }, [profile, isGlobalOperator])
 
   const currentOperationalStatus = equipment
     ? ((lastMovement?.to_status ?? equipment.status) as EquipmentStatus)
     : null
-  const hasTechnicianTrace = useMemo(
-    () => movementHistory.some((move) => move.to_status === 'assigned-technician'),
-    [movementHistory],
-  )
   const hasDeployTrace = useMemo(
     () => movementHistory.some((move) => move.to_status === 'assigned-client' || move.to_status === 'used-maintenance'),
     [movementHistory],
@@ -140,7 +138,16 @@ export const ScanPage = () => {
       case 'new':
       case 'in-stock':
       case 'used':
-        return ['asignado_tecnico', 'asignado_uso_interno', 'transito_garantia', 'traspaso_salida', 'salida_venta', 'salida_desecho', 'ajuste_inventario']
+        return [
+          'asignado_tecnico',
+          'asignado_usuario',
+          'asignado_uso_interno',
+          'transito_garantia',
+          'traspaso_salida',
+          'salida_venta',
+          'salida_desecho',
+          'ajuste_inventario',
+        ]
       case 'assigned-technician':
         return ['asignado_usuario', 'entrada_recuperado', 'transito_garantia', 'ajuste_inventario']
       case 'assigned-client':
@@ -173,7 +180,7 @@ export const ScanPage = () => {
     setSelectedDestinationOffice('')
     setSelectedProductId('')
     setSelectedOfficeId('')
-    setSelectedClientId('')
+    setSelectedClientName('')
     setNote('')
     setNewEquipmentObservation('')
     setIsNewEquipmentFlow(false)
@@ -229,16 +236,21 @@ export const ScanPage = () => {
     const def = MOVEMENT_DEFINITIONS[type]
     setSelectedResultStatus(def.fixedToStatus ?? def.selectableStatuses?.[0] ?? null)
     setSelectedDestinationOffice('')
-    setSelectedClientId('')
+    setSelectedClientName('')
     setNote('')
   }
 
   const applyNewEquipmentEntry = async () => {
+    if (!hasOperationalOffice) {
+      pushToast('Tu perfil ADMIN/SUPERVISOR no tiene oficina asignada. Solicita asignación de oficina para operar inventario.', 'error')
+      return
+    }
     if (!lastScannedCode.trim()) {
       pushToast('Escanea o captura una MAC/serie válida.', 'error')
       return
     }
-    if (!selectedProductId || !selectedOfficeId || !selectedResultStatus) {
+    const targetOfficeId = isGlobalOperator ? selectedOfficeId : (profile?.office_id ?? '')
+    if (!selectedProductId || !targetOfficeId || !selectedResultStatus) {
       pushToast('Selecciona producto, oficina y estado inicial.', 'error')
       return
     }
@@ -246,7 +258,7 @@ export const ScanPage = () => {
     try {
       const created = await createEquipment({
         product_id: selectedProductId,
-        office_id: selectedOfficeId,
+        office_id: targetOfficeId,
         serial_number: lastScannedCode.trim(),
         status: selectedResultStatus,
       })
@@ -263,18 +275,18 @@ export const ScanPage = () => {
   }
 
   const applyMovement = async () => {
+    if (!hasOperationalOffice) {
+      pushToast('Tu perfil ADMIN/SUPERVISOR no tiene oficina asignada. Solicita asignación de oficina para operar inventario.', 'error')
+      return
+    }
     if (!equipment || !selectedMovementType || !selectedResultStatus) return
     const definition = MOVEMENT_DEFINITIONS[selectedMovementType]
     if (definition.requiresNote && !note.trim()) {
       pushToast('Este movimiento requiere motivo/nota.', 'error')
       return
     }
-    if (selectedMovementType === 'asignado_usuario' && !hasTechnicianTrace && currentOperationalStatus !== 'assigned-technician') {
-      pushToast('No puedes asignar a cliente sin haber pasado antes por asignación a técnico.', 'error')
-      return
-    }
-    if (selectedMovementType === 'asignado_usuario' && !selectedClientId) {
-      pushToast('Selecciona el cliente al que se asigna el equipo.', 'error')
+    if (selectedMovementType === 'asignado_usuario' && !selectedClientName.trim()) {
+      pushToast('Ingresa nombre o referencia del cliente destino.', 'error')
       return
     }
     if (selectedMovementType === 'entrada_recuperado' && !hasDeployTrace) {
@@ -288,13 +300,12 @@ export const ScanPage = () => {
     setIsApplying(true)
     try {
       const fromStatus = (lastMovement?.to_status ?? equipment.status) as EquipmentStatus
-      const selectedClient = clients.find((client) => client.id === selectedClientId)
       await updateEquipmentStatus(equipment.id, fromStatus, selectedResultStatus, {
-        notes: `${definition.notePrefix}${selectedClient ? ` · Cliente: ${selectedClient.full_name}` : ''}${selectedDestinationOffice ? ` · Oficina destino: ${selectedDestinationOffice}` : ''}${note.trim() ? ` · ${note.trim()}` : ''}`.trim(),
+        notes: `${definition.notePrefix}${selectedClientName.trim() ? ` · Cliente: ${selectedClientName.trim()}` : ''}${selectedDestinationOffice ? ` · Oficina destino: ${selectedDestinationOffice}` : ''}${note.trim() ? ` · ${note.trim()}` : ''}`.trim(),
         office_id: definition.requiresDestinationOffice ? selectedDestinationOffice : undefined,
-        client_id: selectedMovementType === 'asignado_usuario'
-          ? selectedClientId
-          : (fromStatus === 'assigned-client' ? null : undefined),
+        client_id: fromStatus === 'assigned-client' && selectedMovementType !== 'asignado_usuario'
+          ? null
+          : undefined,
       })
       const fromLabel = EQUIPMENT_STATUS_LABELS[fromStatus]
       const toLabel = EQUIPMENT_STATUS_LABELS[selectedResultStatus]
@@ -304,7 +315,13 @@ export const ScanPage = () => {
       setSelectedResultStatus(null)
       focusInput()
     } catch (e) {
-      pushToast(e instanceof Error ? e.message : 'El movimiento falló', 'error')
+      const errorMessage = e instanceof Error ? e.message : 'El movimiento falló'
+      const normalized = errorMessage.toLowerCase()
+      if (normalized.includes('row-level security') || normalized.includes('policy')) {
+        pushToast('Movimiento bloqueado por permisos de oficina. Verifica que operas en tu oficina asignada.', 'error')
+      } else {
+        pushToast(errorMessage, 'error')
+      }
     } finally {
       setIsApplying(false)
     }
@@ -421,12 +438,13 @@ export const ScanPage = () => {
               {products.map((product) => <option key={product.id} value={product.id}>{product.name}</option>)}
             </select>
             <select
-              value={selectedOfficeId}
+              value={isGlobalOperator ? selectedOfficeId : (profile?.office_id ?? '')}
               onChange={(e) => setSelectedOfficeId(e.target.value)}
-              className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
+              disabled={!isGlobalOperator}
+              className="rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
             >
               <option value="">Oficina</option>
-              {offices.map((office) => <option key={office.id} value={office.id}>{office.code} - {office.name}</option>)}
+              {scopedOffices.map((office) => <option key={office.id} value={office.id}>{office.code} - {office.name}</option>)}
             </select>
             <select
               value={selectedResultStatus ?? 'new'}
@@ -458,6 +476,11 @@ export const ScanPage = () => {
             </button>
             <p className="text-xs text-slate-500">Si no existe MAC/serie, solo se permite alta inicial.</p>
           </div>
+          {!hasOperationalOffice ? (
+            <p className="mt-2 text-xs text-amber-400">
+              Perfil sin oficina asignada: no se puede registrar inventario ni movimientos hasta que se asigne una oficina.
+            </p>
+          ) : null}
         </div>
       )}
 
@@ -545,19 +568,19 @@ export const ScanPage = () => {
               ) : null}
               {selectedMovementType === 'asignado_usuario' ? (
                 <div>
-                  <label className="mb-1 block text-xs font-semibold text-slate-400">Cliente destino</label>
-                  <select
-                    value={selectedClientId}
-                    onChange={(e) => setSelectedClientId(e.target.value)}
-                    className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100"
-                  >
-                    <option value="">Selecciona un cliente</option>
-                    {clients.map((client) => (
-                      <option key={client.id} value={client.id}>
-                        {client.full_name}
-                      </option>
-                    ))}
-                  </select>
+                  <label className="mb-1 block text-xs font-semibold text-slate-400">
+                    Cliente destino <span className="text-red-400">*</span>
+                  </label>
+                  <p className="mb-2 text-[11px] text-slate-500">
+                    Obligatorio: este movimiento queda registrado como entrega a cliente (distinto de uso interno / mantenimiento).
+                  </p>
+                  <input
+                    type="text"
+                    value={selectedClientName}
+                    onChange={(e) => setSelectedClientName(e.target.value)}
+                    placeholder="Ej. Juan Perez - Internet Fibra - Calle 10"
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 focus:border-indigo-500 focus:outline-none"
+                  />
                 </div>
               ) : null}
               <div>
@@ -575,13 +598,17 @@ export const ScanPage = () => {
               <div className="flex items-center gap-3">
                 <button
                   onClick={() => void applyMovement()}
-                  disabled={isApplying || (selectedDefinition.requiresNote && !note.trim())}
+                  disabled={
+                    isApplying
+                    || (selectedDefinition.requiresNote && !note.trim())
+                    || (selectedMovementType === 'asignado_usuario' && !selectedClientName.trim())
+                  }
                   className="rounded bg-indigo-600 px-5 py-2 text-sm font-semibold text-white hover:bg-indigo-500 disabled:opacity-50"
                 >
                   {isApplying ? 'Aplicando…' : `Confirmar → ${EQUIPMENT_STATUS_LABELS[selectedResultStatus]}`}
                 </button>
                 <button
-                  onClick={() => { setSelectedMovementType(null); setSelectedResultStatus(null); setSelectedDestinationOffice(''); setSelectedClientId(''); setNote('') }}
+                  onClick={() => { setSelectedMovementType(null); setSelectedResultStatus(null); setSelectedDestinationOffice(''); setSelectedClientName(''); setNote('') }}
                   className="text-sm text-slate-500 hover:text-slate-300"
                 >
                   Cancelar

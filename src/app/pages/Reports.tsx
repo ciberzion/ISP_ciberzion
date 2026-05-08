@@ -14,6 +14,109 @@ interface ReportConfig {
   columns: string[]
 }
 
+/** Excel sheet names: max 31 chars; no : \ / ? * [ ] */
+function sanitizeExcelSheetName(name: string): string {
+  const cleaned = name.replace(/[:\\/?*[\]]/g, '').trim() || 'Reporte'
+  return cleaned.length <= 31 ? cleaned : cleaned.slice(0, 31)
+}
+
+function safeDateStr(value: unknown, mode: 'date' | 'datetime'): string {
+  if (value == null || value === '') return ''
+  const d = new Date(String(value))
+  if (Number.isNaN(d.getTime())) return ''
+  return mode === 'date' ? d.toLocaleDateString('es-MX') : d.toLocaleString('es-MX')
+}
+
+function numStr(value: unknown): string {
+  if (value == null || value === '') return ''
+  if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  if (typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))) return String(value)
+  return ''
+}
+
+function getReportCellValue(row: unknown, column: string, reportType: ReportType): string {
+  const rowData = row as Record<string, unknown>
+  switch (column) {
+    case 'Código de barras':
+      return (rowData.barcode as string) || ''
+    case 'Serie':
+      return (rowData.serial_number as string) || ''
+    case 'Producto':
+      return (rowData.product_name as string) || ''
+    case 'SKU':
+      return (rowData.sku as string) || ''
+    case 'Estado':
+      return (rowData.status as string) || ''
+    case 'Asignado a':
+      return (rowData.assigned_to_name as string) || ''
+    case 'Oficina':
+      return (rowData.office_name as string) || ''
+    case 'Creado':
+      return safeDateStr(rowData.created_at, 'date')
+    case 'Título':
+      return (rowData.title as string) || ''
+    case 'Cliente':
+      return (rowData.client_name as string) || ''
+    case 'Teléfono':
+      return (rowData.client_phone as string) || ''
+    case 'Correo':
+      if (reportType === 'technicians') return (rowData.email as string) || ''
+      return (rowData.client_email as string) || ''
+    case 'Programada':
+      return safeDateStr(rowData.scheduled_at, 'datetime')
+    case 'Duración':
+      return rowData.duration_minutes != null ? `${rowData.duration_minutes} min` : ''
+    case 'Técnico':
+      return (rowData.technician_name as string) || ''
+    case 'Trabajo realizado':
+      return (rowData.work_performed as string) || ''
+    case 'Material usado':
+      return (rowData.parts_used as string) || ''
+    case 'Horas':
+      return numStr(rowData.labor_hours)
+    case 'Costo total':
+      return rowData.total_cost != null && rowData.total_cost !== ''
+        ? `$${rowData.total_cost}`
+        : ''
+    case 'Fecha de cita':
+      return safeDateStr(rowData.appointment_date, 'date')
+    case 'Equipo':
+      return (rowData.product_name as string) || ''
+    case 'Estado origen':
+      return (rowData.from_status as string) || ''
+    case 'Estado destino':
+      return (rowData.to_status as string) || ''
+    case 'De usuario':
+      return (rowData.from_profile_name as string) || ''
+    case 'A usuario':
+      return (rowData.to_profile_name as string) || ''
+    case 'Movido por':
+      return (rowData.moved_by_name as string) || ''
+    case 'Fecha movimiento':
+      return safeDateStr(rowData.moved_at, 'datetime')
+    case 'Rol':
+      return (rowData.role as string) || ''
+    case 'Total citas':
+      return numStr(rowData.total_appointments)
+    case 'Completadas':
+      return numStr(rowData.completed_appointments)
+    case 'Programadas':
+      return numStr(rowData.scheduled_appointments)
+    case 'En progreso':
+      return numStr(rowData.in_progress_appointments)
+    case 'Órdenes de servicio':
+      return numStr(rowData.total_service_orders)
+    case 'Horas trabajadas':
+      return numStr(rowData.total_labor_hours)
+    case 'Ingresos':
+      return rowData.total_revenue != null && rowData.total_revenue !== ''
+        ? `$${rowData.total_revenue}`
+        : ''
+    default:
+      return ''
+  }
+}
+
 const reportConfigs: Record<ReportType, ReportConfig> = {
   equipment: {
     title: 'Reporte de estado de equipos',
@@ -49,6 +152,7 @@ const Reports: React.FC = () => {
   const [data, setData] = useState<unknown[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [exportNotice, setExportNotice] = useState<string | null>(null)
   const [triggerLoad, setTriggerLoad] = useState(0)
   const [page, setPage] = useState(1)
   const PAGE_SIZE = 20
@@ -74,6 +178,10 @@ const Reports: React.FC = () => {
     }
   }, [profile, triggerLoad, loadReportData])
 
+  useEffect(() => {
+    setExportNotice(null)
+  }, [selectedReport, filters])
+
   const handleReportChange = (report: ReportType) => {
     setSelectedReport(report)
     setTriggerLoad(prev => prev + 1)
@@ -97,16 +205,42 @@ const Reports: React.FC = () => {
   }
 
   const exportToExcel = () => {
+    setExportNotice(null)
     if (!canExportReports(profile.role)) {
       setError('No tienes permiso para exportar reportes.')
       return
     }
+    if (data.length === 0) {
+      setError('No hay datos para exportar con los filtros actuales.')
+      return
+    }
 
     const config = reportConfigs[selectedReport]
-    const worksheet = XLSX.utils.json_to_sheet(data)
-    const workbook = XLSX.utils.book_new()
-    XLSX.utils.book_append_sheet(workbook, worksheet, config.title)
-    XLSX.writeFile(workbook, `${config.title.replace(/\s+/g, '_')}_${new Date().toISOString().split('T')[0]}.xlsx`)
+    try {
+      const rows = data.map((row) => {
+        const record: Record<string, string> = {}
+        for (const col of config.columns) {
+          record[col] = getReportCellValue(row, col, selectedReport)
+        }
+        return record
+      })
+      const worksheet = XLSX.utils.json_to_sheet(rows)
+      const workbook = XLSX.utils.book_new()
+      const sheetName = sanitizeExcelSheetName(config.title)
+      XLSX.utils.book_append_sheet(workbook, worksheet, sheetName)
+      const dateTag = new Date().toISOString().split('T')[0]
+      const fileSlug = config.title.replace(/\s+/g, '_').replace(/[:\\/?*[\]]/g, '')
+      XLSX.writeFile(workbook, `${fileSlug}_${dateTag}.xlsx`)
+      setError(null)
+      setExportNotice('Descarga iniciada. Revisa la carpeta de descargas de tu navegador.')
+    } catch (exportErr) {
+      console.error(exportErr)
+      setError(
+        exportErr instanceof Error
+          ? `No se pudo exportar: ${exportErr.message}`
+          : 'No se pudo generar el archivo Excel.',
+      )
+    }
   }
 
   const renderTable = () => {
@@ -143,86 +277,6 @@ const Reports: React.FC = () => {
     const config = reportConfigs[selectedReport]
     const pagedData = data.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE)
 
-    const getCellValue = (row: unknown, column: string): string => {
-      const rowData = row as Record<string, unknown>
-      switch (column) {
-        case 'Código de barras':
-          return (rowData.barcode as string) || ''
-        case 'Serie':
-          return (rowData.serial_number as string) || ''
-        case 'Producto':
-          return (rowData.product_name as string) || ''
-        case 'SKU':
-          return (rowData.sku as string) || ''
-        case 'Estado':
-          return (rowData.status as string) || ''
-        case 'Asignado a':
-          return (rowData.assigned_to_name as string) || ''
-        case 'Oficina':
-          return (rowData.office_name as string) || ''
-        case 'Creado':
-          return new Date(rowData.created_at as string).toLocaleDateString()
-        case 'Título':
-          return (rowData.title as string) || ''
-        case 'Cliente':
-          return (rowData.client_name as string) || ''
-        case 'Teléfono':
-          return (rowData.client_phone as string) || ''
-        case 'Correo':
-          return (rowData.client_email as string) || ''
-        case 'Programada':
-          return new Date(rowData.scheduled_at as string).toLocaleString()
-        case 'Duración':
-          return `${rowData.duration_minutes} min`
-        case 'Técnico':
-          return (rowData.technician_name as string) || ''
-        case 'Trabajo realizado':
-          return (rowData.work_performed as string) || ''
-        case 'Material usado':
-          return (rowData.parts_used as string) || ''
-        case 'Horas':
-          return (rowData.labor_hours as number)?.toString() || ''
-        case 'Costo total':
-          return rowData.total_cost ? `$${(rowData.total_cost as number)}` : ''
-        case 'Cliente':
-          return (rowData.client_name as string) || ''
-        case 'Fecha de cita':
-          return new Date(rowData.appointment_date as string).toLocaleDateString()
-        case 'Equipo':
-          return (rowData.product_name as string) || ''
-        case 'Serie':
-          return (rowData.serial_number as string) || ''
-        case 'Estado origen':
-          return (rowData.from_status as string) || ''
-        case 'Estado destino':
-          return (rowData.to_status as string) || ''
-        case 'De usuario':
-          return (rowData.from_profile_name as string) || ''
-        case 'A usuario':
-          return (rowData.to_profile_name as string) || ''
-        case 'Movido por':
-          return (rowData.moved_by_name as string) || ''
-        case 'Fecha movimiento':
-          return new Date(rowData.moved_at as string).toLocaleString()
-        case 'Rol':
-          return (rowData.role as string) || ''
-        case 'Total citas':
-          return (rowData.total_appointments as number).toString()
-        case 'Completadas':
-          return (rowData.completed_appointments as number).toString()
-        case 'Programadas':
-          return (rowData.scheduled_appointments as number).toString()
-        case 'En progreso':
-          return (rowData.in_progress_appointments as number).toString()
-        case 'Órdenes de servicio':
-          return (rowData.total_service_orders as number).toString()
-        case 'Ingresos':
-          return rowData.total_revenue ? `$${(rowData.total_revenue as number)}` : ''
-        default:
-          return ''
-      }
-    }
-
     return (
       <div className="mt-4 overflow-x-auto">
         <table className="w-full text-sm">
@@ -243,7 +297,7 @@ const Reports: React.FC = () => {
               <tr key={rowIndex} className="border-b border-slate-800 hover:bg-slate-900/60">
                 {config.columns.map((column, colIndex) => (
                   <td key={colIndex} className="px-2 py-2 text-slate-200 sm:px-3">
-                    {getCellValue(row, column)}
+                    {getReportCellValue(row, column, selectedReport)}
                   </td>
                 ))}
               </tr>
@@ -341,14 +395,18 @@ const Reports: React.FC = () => {
 
       {/* Export Button */}
       {canExportReports(profile.role) && (
-        <div>
+        <div className="space-y-2">
           <button
-            onClick={exportToExcel}
-            disabled={data.length === 0}
+            type="button"
+            onClick={() => void exportToExcel()}
+            disabled={loading || data.length === 0}
             className="rounded bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
           >
             Exportar a Excel
           </button>
+          {exportNotice ? (
+            <p className="text-sm text-emerald-300">{exportNotice}</p>
+          ) : null}
         </div>
       )}
 

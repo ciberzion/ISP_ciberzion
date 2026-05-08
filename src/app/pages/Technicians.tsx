@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   fetchTechnicianAssignments,
   createTechnicianAssignment,
@@ -24,8 +24,36 @@ import type {
 import { Pagination } from '../../components/ui/Pagination'
 import { canAccessTechnicianControl, canManageTechnicianControl } from '../../lib/permissions'
 
+/** MAC/serie suelen guardarse sin ":"; la búsqueda debe coincidir con o sin separadores. */
+function normalizeHardwareToken(value: string): string {
+  return value.replace(/[^a-fA-F0-9]/g, '').toLowerCase()
+}
+
+function equipmentMatchesInventorySearch(
+  item: Equipment,
+  product: Product | undefined,
+  searchRaw: string,
+): boolean {
+  const q = searchRaw.trim()
+  if (!q) return true
+  const lower = q.toLowerCase()
+  const textHaystack = `${item.barcode ?? ''} ${item.serial_number ?? ''} ${product?.name ?? ''} ${product?.sku ?? ''}`.toLowerCase()
+  if (textHaystack.includes(lower)) return true
+  const normQ = normalizeHardwareToken(q)
+  if (normQ.length < 4) return false
+  const normB = normalizeHardwareToken(item.barcode ?? '')
+  const normS = normalizeHardwareToken(item.serial_number ?? '')
+  const idMatches = (id: string) =>
+    id.length > 0 && (id === normQ || id.includes(normQ) || normQ.includes(id))
+  return idMatches(normB) || idMatches(normS)
+}
+
 export const TechniciansPage = () => {
   const { profile } = useCurrentUser()
+  const isSuperuser = profile?.role === 'superuser'
+  const isAdmin = profile?.role === 'admin'
+  const hasGlobalScope = isSuperuser || isAdmin
+  const requiresOfficeAssignment = !hasGlobalScope && !profile?.office_id
   const [assignments, setAssignments] = useState<TechnicianAssignment[]>([])
   const [blocks, setBlocks] = useState<EquipmentBlock[]>([])
   const [requests, setRequests] = useState<JustificationRequest[]>([])
@@ -39,6 +67,18 @@ export const TechniciansPage = () => {
 
   useEffect(() => {
     const load = async () => {
+      if (!profile) return
+      if (!isSuperuser && !profile.office_id) {
+        setAssignments([])
+        setBlocks([])
+        setRequests([])
+        setEquipment([])
+        setProducts([])
+        setTechnicians([])
+        setError('Tu perfil no tiene oficina asignada. Solicita asignación de oficina para gestionar inventario y asignaciones.')
+        setIsLoading(false)
+        return
+      }
       setIsLoading(true)
       try {
         const isTechnicianView = profile?.role === 'technician'
@@ -62,10 +102,10 @@ export const TechniciansPage = () => {
               : undefined,
           ),
           fetchEquipment({
-            office_id: profile?.office_id ?? undefined,
+            office_id: hasGlobalScope ? undefined : profile?.office_id ?? undefined,
           }),
           fetchProducts(),
-          fetchProfiles({ role: 'technician', office_id: profile?.office_id ?? undefined }),
+          fetchProfiles({ role: 'technician', office_id: hasGlobalScope ? undefined : profile?.office_id ?? undefined }),
         ])
 
         setAssignments(assignmentsData)
@@ -88,7 +128,7 @@ export const TechniciansPage = () => {
     }
 
     void load()
-  }, [profile?.office_id])
+  }, [profile, hasGlobalScope, isSuperuser])
 
   const canAccessTechnicians = profile?.role ? canAccessTechnicianControl(profile.role) : false
   const canManageTechnicians = profile?.role ? canManageTechnicianControl(profile.role) : false
@@ -173,6 +213,8 @@ export const TechniciansPage = () => {
             technicians={technicians}
             technicianFilter={technicianFilter}
             canManage={canManageTechnicians}
+            canDelete={profile?.role === 'superuser'}
+            requiresOfficeAssignment={requiresOfficeAssignment}
             onUpdate={setAssignments}
           />
         ) : activeTab === 'blocks' ? (
@@ -218,6 +260,8 @@ const TechnicianAssignmentsTab = ({
   technicians,
   technicianFilter,
   canManage,
+  canDelete,
+  requiresOfficeAssignment,
   onUpdate,
 }: {
   assignments: TechnicianAssignment[]
@@ -226,6 +270,8 @@ const TechnicianAssignmentsTab = ({
   technicians: Profile[]
   technicianFilter: string
   canManage: boolean
+  canDelete: boolean
+  requiresOfficeAssignment: boolean
   onUpdate: (assignments: TechnicianAssignment[]) => void
 }) => {
   const [showForm, setShowForm] = useState(false)
@@ -242,12 +288,33 @@ const TechnicianAssignmentsTab = ({
     .filter((item) => ['new', 'in-stock', 'used', 'returned'].includes(item.status))
     .filter((item) => {
       const product = products.find((p) => p.id === item.product_id)
-      const source = `${item.barcode ?? ''} ${item.serial_number ?? ''} ${product?.name ?? ''}`.toLowerCase()
-      return source.includes(equipmentSearch.trim().toLowerCase())
+      return equipmentMatchesInventorySearch(item, product, equipmentSearch)
     })
+
+  const equipmentZeroNotice = useMemo(() => {
+    if (assignableEquipment.length > 0) return null
+    const baseAssignable = equipment.filter((item) =>
+      ['new', 'in-stock', 'used', 'returned'].includes(item.status),
+    )
+    const q = equipmentSearch.trim()
+    if (q) {
+      if (baseAssignable.length === 0) {
+        return 'No hay equipos en estados asignables (nuevo, en bodega, usado, devuelto) en tu alcance. Si el equipo ya está en otro estado u otra oficina, no aparecerá aquí.'
+      }
+      return '0 coincidencias con la búsqueda. Revisa MAC/serie (con o sin dos puntos), nombre de producto o SKU; confirma que el equipo esté en estado asignable.'
+    }
+    if (baseAssignable.length === 0) {
+      return 'No hay equipos disponibles para asignar en estados: nuevo, en bodega, usado o devuelto.'
+    }
+    return null
+  }, [equipment, equipmentSearch, assignableEquipment.length])
 
   const handleCreateAssignment = async (formData: FormData) => {
     setFormError(null)
+    if (requiresOfficeAssignment) {
+      setFormError('Tu perfil no tiene oficina asignada. Solicita asignación de oficina para crear asignaciones.')
+      return
+    }
     try {
       const technicianId = formData.get('technician_id') as string
       const equipmentId = formData.get('equipment_id') as string
@@ -280,6 +347,10 @@ const TechnicianAssignmentsTab = ({
   }
 
   const handleToggleAssignment = async (assignment: TechnicianAssignment) => {
+    if (!canDelete) {
+      setFormError('Solo superusuario puede desactivar/eliminar asignaciones.')
+      return
+    }
     setFormError(null)
     try {
       const updated = await updateTechnicianAssignment(assignment.id, {
@@ -293,6 +364,10 @@ const TechnicianAssignmentsTab = ({
   }
 
   const handleRemoveAssignment = async () => {
+    if (!canDelete) {
+      setFormError('Solo superusuario puede desactivar/eliminar asignaciones.')
+      return
+    }
     if (!assignmentToDelete) return
     setFormError(null)
     try {
@@ -316,13 +391,19 @@ const TechnicianAssignmentsTab = ({
           {canManage ? (
             <button
               onClick={() => setShowForm(!showForm)}
-              className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
+              disabled={requiresOfficeAssignment}
+              className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
             >
               {showForm ? 'Cancelar' : 'Nueva asignación'}
             </button>
           ) : null}
         </div>
       </div>
+      {requiresOfficeAssignment ? (
+        <p className="rounded border border-amber-800 bg-amber-900/30 px-3 py-2 text-xs text-amber-300">
+          Perfil sin oficina asignada: no se pueden crear asignaciones hasta que se asigne una oficina al usuario.
+        </p>
+      ) : null}
 
       {showForm && canManage && (
         <form
@@ -355,8 +436,11 @@ const TechnicianAssignmentsTab = ({
                 value={equipmentSearch}
                 onChange={(e) => setEquipmentSearch(e.target.value)}
                 placeholder="Buscar por MAC, serie o producto…"
-                className="mb-2 w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
+                className="mb-1 w-full rounded border border-slate-600 bg-slate-700 px-3 py-2 text-slate-200"
               />
+              <p className="mb-2 text-[11px] text-slate-500">
+                La MAC puede ir con o sin dos puntos; se compara con código de barras y número de serie guardados.
+              </p>
               <select
                 name="equipment_id"
                 required
@@ -372,6 +456,11 @@ const TechnicianAssignmentsTab = ({
                   )
                 })}
               </select>
+              {equipmentZeroNotice ? (
+                <p className="mt-2 rounded border border-amber-800/80 bg-amber-950/40 px-2 py-1.5 text-[11px] text-amber-200">
+                  {equipmentZeroNotice}
+                </p>
+              ) : null}
             </label>
 
             <label className="block space-y-1 sm:col-span-2">
@@ -451,20 +540,26 @@ const TechnicianAssignmentsTab = ({
                   {canManage ? (
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-2">
-                        <button
-                          onClick={() => handleToggleAssignment(assignment)}
-                          className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
-                        >
-                          {assignment.is_active ? 'Desactivar' : 'Activar'}
-                        </button>
-                        <button
-                          onClick={() => setAssignmentToDelete(assignment)}
-                          className="rounded p-1.5 text-red-400 hover:bg-red-900/20 hover:text-red-300"
-                          title="Eliminar asignación"
-                          aria-label="Eliminar asignación"
-                        >
-                          🗑
-                        </button>
+                        {canDelete ? (
+                          <>
+                            <button
+                              onClick={() => handleToggleAssignment(assignment)}
+                              className="rounded px-3 py-1 text-xs font-medium text-slate-300 hover:bg-slate-700"
+                            >
+                              {assignment.is_active ? 'Desactivar' : 'Activar'}
+                            </button>
+                            <button
+                              onClick={() => setAssignmentToDelete(assignment)}
+                              className="rounded p-1.5 text-red-400 hover:bg-red-900/20 hover:text-red-300"
+                              title="Eliminar asignación"
+                              aria-label="Eliminar asignación"
+                            >
+                              🗑
+                            </button>
+                          </>
+                        ) : (
+                          <span className="text-xs text-slate-500">Solo superusuario puede eliminar</span>
+                        )}
                       </div>
                     </td>
                   ) : null}
@@ -480,7 +575,7 @@ const TechnicianAssignmentsTab = ({
           onPageChange={setPage}
         />
       </div>
-      {assignmentToDelete ? (
+      {assignmentToDelete && canDelete ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded border border-slate-700 bg-slate-900 p-6 shadow-2xl">
             <h3 className="text-lg font-semibold text-slate-100">Eliminar asignación</h3>

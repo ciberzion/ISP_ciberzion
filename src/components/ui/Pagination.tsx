@@ -15,11 +15,12 @@ export const Pagination = ({
 }: PaginationProps) => {
   const totalPages = Math.max(1, Math.ceil(totalItems / pageSize))
   const [targetPage, setTargetPage] = useState(String(page))
-  if (totalItems <= pageSize) return null
 
   useEffect(() => {
     setTargetPage(String(page))
   }, [page])
+
+  if (totalItems <= pageSize) return null
 
   const start = (page - 1) * pageSize + 1
   const end = Math.min(page * pageSize, totalItems)

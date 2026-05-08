@@ -1,7 +1,12 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useCurrentUser } from '../../hooks/useCurrentUser'
-import { canAccessAgenda, canCreateAppointment } from '../../lib/permissions'
+import {
+  canAccessAgenda,
+  canCreateAppointment,
+  canManageAppointments,
+  canDeleteAppointment,
+} from '../../lib/permissions'
 import { deleteAppointment, fetchAppointments, updateAppointment } from '../../lib/agenda'
 import { fetchProfiles } from '../../lib/auth'
 import type { Appointment, Profile } from '../../types'
@@ -9,6 +14,11 @@ import { Pagination } from '../../components/ui/Pagination'
 
 type ViewMode = 'day' | 'week' | 'month'
 type StatusFilter = '' | 'pending' | 'completed' | 'cancelled'
+const INSURANCE_LABELS: Record<'si' | 'no' | 'servicio_comodato', string> = {
+  si: 'Sí',
+  no: 'No',
+  servicio_comodato: 'Servicio comodato',
+}
 
 export const AgendaPage = () => {
   const navigate = useNavigate()
@@ -26,12 +36,17 @@ export const AgendaPage = () => {
   const [appointmentToEdit, setAppointmentToEdit] = useState<Appointment | null>(null)
   const [editTitle, setEditTitle] = useState('')
   const [editDescription, setEditDescription] = useState('')
+  const [editDate, setEditDate] = useState('')
+  const [editTime, setEditTime] = useState('')
+  const [editTechnicianId, setEditTechnicianId] = useState('')
   const [appointmentToCancel, setAppointmentToCancel] = useState<Appointment | null>(null)
   const [appointmentToDelete, setAppointmentToDelete] = useState<Appointment | null>(null)
   const [page, setPage] = useState(1)
   const PAGE_SIZE = 10
   const canFilterByTechnician = profile?.role ? ['supervisor', 'admin', 'superuser'].includes(profile.role) : false
-  const isSuperuser = profile?.role === 'superuser'
+  const hasGlobalAgendaScope = profile?.role ? ['supervisor', 'admin', 'superuser'].includes(profile.role) : false
+  const canManageAgendaActions = profile?.role ? canManageAppointments(profile.role) : false
+  const canDeleteAgendaEntries = profile?.role ? canDeleteAppointment(profile.role) : false
 
   useEffect(() => {
     if (!profile || !canFilterByTechnician) return
@@ -39,7 +54,7 @@ export const AgendaPage = () => {
       try {
         const data = await fetchProfiles({
           role: 'technician',
-          office_id: profile.role === 'superuser' ? undefined : profile.office_id ?? undefined,
+          office_id: hasGlobalAgendaScope ? undefined : profile.office_id ?? undefined,
         })
         setTechnicians(data)
       } catch {
@@ -47,7 +62,7 @@ export const AgendaPage = () => {
       }
     }
     void loadTechnicians()
-  }, [profile, canFilterByTechnician])
+  }, [profile, canFilterByTechnician, hasGlobalAgendaScope])
 
   useEffect(() => {
     if (!profile) return
@@ -78,7 +93,7 @@ export const AgendaPage = () => {
         }
 
         // If not superuser, filter by office
-        if (profile.role !== 'superuser' && profile.office_id) {
+        if (!hasGlobalAgendaScope && profile.office_id) {
           filters.office_id = profile.office_id
         }
 
@@ -102,7 +117,7 @@ export const AgendaPage = () => {
     }
 
     void loadAppointments()
-  }, [profile, currentDate, viewMode, canFilterByTechnician, technicianFilter])
+  }, [profile, currentDate, viewMode, canFilterByTechnician, technicianFilter, hasGlobalAgendaScope])
 
   if (!profile) {
     return <p className="text-slate-300">Debes iniciar sesión.</p>
@@ -163,12 +178,49 @@ export const AgendaPage = () => {
     setAppointments((current) => current.map((item) => (item.id === updated.id ? updated : item)))
   }
 
+  const closeEditModal = () => {
+    setAppointmentToEdit(null)
+    setEditTitle('')
+    setEditDescription('')
+    setEditDate('')
+    setEditTime('')
+    setEditTechnicianId('')
+  }
+
+  const techniciansForEdit = useMemo(() => {
+    if (!appointmentToEdit) return []
+    return technicians
+  }, [appointmentToEdit, technicians])
+  const technicianNameById = useMemo(() => {
+    const byId = new Map<string, string>()
+    technicians.forEach((tech) => {
+      byId.set(tech.id, tech.full_name)
+    })
+    if (profile?.id && profile.full_name) {
+      byId.set(profile.id, profile.full_name)
+    }
+    return byId
+  }, [technicians, profile])
+
   const handleQuickEdit = async (appointment: Appointment) => {
-    if (!isSuperuser || appointment.status === 'completed') return
+    if (!canManageAgendaActions || appointment.status === 'completed') return
     setActionError(null)
     setAppointmentToEdit(appointment)
     setEditTitle(appointment.title)
     setEditDescription(appointment.description ?? '')
+    const at = new Date(appointment.scheduled_at)
+    const y = at.getFullYear()
+    const mo = String(at.getMonth() + 1).padStart(2, '0')
+    const da = String(at.getDate()).padStart(2, '0')
+    setEditDate(`${y}-${mo}-${da}`)
+    if (appointment.is_open_schedule) {
+      setEditTime('')
+    } else {
+      const hh = String(at.getHours()).padStart(2, '0')
+      const mi = String(at.getMinutes()).padStart(2, '0')
+      setEditTime(`${hh}:${mi}`)
+    }
+    setEditTechnicianId(appointment.technician_profile_id)
   }
 
   const confirmQuickEdit = async () => {
@@ -178,6 +230,38 @@ export const AgendaPage = () => {
       setActionError('El título no puede estar vacío.')
       return
     }
+    if (!editDate.trim()) {
+      setActionError('Selecciona la fecha de la cita.')
+      return
+    }
+    if (!editTechnicianId) {
+      setActionError('Selecciona el técnico asignado.')
+      return
+    }
+    const timeTrim = editTime.trim()
+    let hour = 12
+    let minute = 0
+    if (timeTrim) {
+      const match = timeTrim.match(/^(\d{1,2}):(\d{2})$/)
+      if (!match) {
+        setActionError('Hora inválida. Usa formato HH:MM o deja vacío para horario abierto.')
+        return
+      }
+      hour = Number(match[1])
+      minute = Number(match[2])
+      if (!Number.isInteger(hour) || !Number.isInteger(minute) || hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+        setActionError('Hora fuera de rango.')
+        return
+      }
+    }
+    const isOpenSchedule = !timeTrim
+    const scheduledLocal = new Date(
+      `${editDate.trim()}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00`,
+    )
+    if (Number.isNaN(scheduledLocal.getTime())) {
+      setActionError('Fecha u hora no válida.')
+      return
+    }
 
     setBusyAppointmentId(appointmentToEdit.id)
     setActionError(null)
@@ -185,9 +269,12 @@ export const AgendaPage = () => {
       const updated = await updateAppointment(appointmentToEdit.id, {
         title: normalizedTitle,
         description: editDescription.trim(),
+        scheduled_at: scheduledLocal.toISOString(),
+        technician_profile_id: editTechnicianId,
+        is_open_schedule: isOpenSchedule,
       })
       updateLocalAppointment(updated)
-      setAppointmentToEdit(null)
+      closeEditModal()
     } catch (actionErr) {
       setActionError(actionErr instanceof Error ? actionErr.message : 'No se pudo editar la cita.')
     } finally {
@@ -196,7 +283,7 @@ export const AgendaPage = () => {
   }
 
   const handleCancelAppointment = async (appointment: Appointment) => {
-    if (!isSuperuser || appointment.status === 'completed') return
+    if (!canManageAgendaActions || appointment.status === 'completed') return
     setActionError(null)
     setAppointmentToCancel(appointment)
   }
@@ -218,7 +305,7 @@ export const AgendaPage = () => {
   }
 
   const handleDeleteAppointment = async (appointment: Appointment) => {
-    if (!isSuperuser || appointment.status === 'completed') return
+    if (!canDeleteAgendaEntries || appointment.status === 'completed') return
     setActionError(null)
     setAppointmentToDelete(appointment)
   }
@@ -414,6 +501,10 @@ export const AgendaPage = () => {
                         <p className="font-semibold text-slate-100">{apt.title}</p>
                         <p className="text-sm text-slate-400">{apt.client_name}</p>
                         <p className="text-xs text-slate-500">
+                          Técnico asignado:{' '}
+                          {technicianNameById.get(apt.technician_profile_id) || 'No asignado'}
+                        </p>
+                        <p className="text-xs text-slate-500">
                           {apt.is_open_schedule
                             ? `${new Date(apt.scheduled_at).toLocaleDateString('es-MX')} · horario abierto`
                             : new Date(apt.scheduled_at).toLocaleString('es-MX')}
@@ -421,6 +512,44 @@ export const AgendaPage = () => {
                         {apt.description && (
                           <p className="mt-1 text-sm text-slate-300">{apt.description}</p>
                         )}
+                        <div className="mt-2 grid gap-1 text-xs text-slate-400 sm:grid-cols-2">
+                          <p>
+                            <span className="text-slate-500">Colonia:</span> {apt.community?.trim() || '—'}
+                          </p>
+                          <p>
+                            <span className="text-slate-500">IP:</span> {apt.current_ip?.trim() || '—'}
+                          </p>
+                          <p>
+                            <span className="text-slate-500">Plan actual:</span> {apt.current_plan?.trim() || '—'}
+                          </p>
+                          <p>
+                            <span className="text-slate-500">Seguro:</span>{' '}
+                            {apt.equipment_insurance
+                              ? INSURANCE_LABELS[apt.equipment_insurance]
+                              : '—'}
+                          </p>
+                          <p>
+                            <span className="text-slate-500">Monto a cobrar:</span>{' '}
+                            {typeof apt.total_charge === 'number'
+                              ? `$${apt.total_charge.toFixed(2)}`
+                              : '—'}
+                          </p>
+                          <p className="sm:col-span-2">
+                            <span className="text-slate-500">Ubicación Google:</span>{' '}
+                            {apt.google_maps_url?.trim() ? (
+                              <a
+                                href={apt.google_maps_url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-blue-400 hover:text-blue-300 hover:underline"
+                              >
+                                Abrir ubicación
+                              </a>
+                            ) : (
+                              '—'
+                            )}
+                          </p>
+                        </div>
                       </div>
                       <span
                         className={`rounded px-2 py-1 text-xs font-medium ${
@@ -436,7 +565,7 @@ export const AgendaPage = () => {
                         {apt.status}
                       </span>
                     </div>
-                    {isSuperuser && apt.status !== 'completed' ? (
+                    {canManageAgendaActions && apt.status !== 'completed' ? (
                       <div className="mt-3 flex flex-wrap gap-2">
                         <button
                           type="button"
@@ -456,14 +585,16 @@ export const AgendaPage = () => {
                             Cancelar
                           </button>
                         ) : null}
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteAppointment(apt)}
-                          disabled={busyAppointmentId === apt.id}
-                          className="rounded border border-red-700 px-2 py-1 text-xs text-red-300 hover:bg-red-900/30 disabled:opacity-50"
-                        >
-                          Eliminar
-                        </button>
+                        {canDeleteAgendaEntries ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteAppointment(apt)}
+                            disabled={busyAppointmentId === apt.id}
+                            className="rounded border border-red-700 px-2 py-1 text-xs text-red-300 hover:bg-red-900/30 disabled:opacity-50"
+                          >
+                            Eliminar
+                          </button>
+                        ) : null}
                       </div>
                     ) : null}
                   </div>
@@ -481,8 +612,11 @@ export const AgendaPage = () => {
       </div>
       {appointmentToEdit ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-          <div className="w-full max-w-lg rounded border border-slate-700 bg-slate-900 p-6 shadow-2xl">
+          <div className="max-h-[90vh] w-full max-w-lg overflow-y-auto rounded border border-slate-700 bg-slate-900 p-6 shadow-2xl">
             <h3 className="text-lg font-semibold text-slate-100">Editar cita</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Reprograma fecha u hora o reasigna técnico sin crear una cita nueva.
+            </p>
             <div className="mt-4 space-y-3">
               <label className="block space-y-1 text-sm">
                 <span>Título</span>
@@ -501,11 +635,52 @@ export const AgendaPage = () => {
                   className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
                 />
               </label>
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <label className="block space-y-1 text-sm">
+                  <span>Fecha <span className="text-red-400">*</span></span>
+                  <input
+                    type="date"
+                    value={editDate}
+                    onChange={(event) => setEditDate(event.target.value)}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:opacity-100"
+                  />
+                </label>
+                <label className="block space-y-1 text-sm">
+                  <span>Hora</span>
+                  <input
+                    type="time"
+                    value={editTime}
+                    onChange={(event) => setEditTime(event.target.value)}
+                    className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:opacity-100"
+                  />
+                  <span className="text-[11px] text-slate-500">Vacío = horario abierto (misma lógica que al crear cita).</span>
+                </label>
+              </div>
+              <label className="block space-y-1 text-sm">
+                <span>Técnico asignado <span className="text-red-400">*</span></span>
+                <select
+                  value={editTechnicianId}
+                  onChange={(event) => setEditTechnicianId(event.target.value)}
+                  className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100"
+                >
+                  <option value="">Selecciona técnico</option>
+                  {techniciansForEdit.map((tech) => (
+                    <option key={tech.id} value={tech.id}>
+                      {tech.full_name}
+                    </option>
+                  ))}
+                </select>
+                {techniciansForEdit.length === 0 ? (
+                  <span className="text-xs text-amber-400">
+                    No hay técnicos cargados para esta oficina. Recarga la página o revisa el catálogo de usuarios.
+                  </span>
+                ) : null}
+              </label>
             </div>
             <div className="mt-5 flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setAppointmentToEdit(null)}
+                onClick={() => closeEditModal()}
                 disabled={busyAppointmentId === appointmentToEdit.id}
                 className="rounded border border-slate-700 px-3 py-2 text-sm text-slate-300 hover:bg-slate-800 disabled:opacity-50"
               >

@@ -29,6 +29,9 @@ export interface UpdateAppointmentPayload {
   description?: string
   status?: 'scheduled' | 'in-progress' | 'completed' | 'cancelled'
   notes?: string
+  scheduled_at?: string
+  technician_profile_id?: string
+  is_open_schedule?: boolean
 }
 
 export interface RescheduleAppointmentPayload {
@@ -132,15 +135,19 @@ export const updateAppointment = async (
   id: string,
   payload: UpdateAppointmentPayload,
 ): Promise<Appointment> => {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const patch: Record<string, any> = { updated_at: new Date().toISOString() }
+  if (payload.title !== undefined) patch.title = payload.title
+  if (payload.description !== undefined) patch.description = payload.description
+  if (payload.status !== undefined) patch.status = payload.status
+  if (payload.notes !== undefined) patch.notes = payload.notes
+  if (payload.scheduled_at !== undefined) patch.scheduled_at = payload.scheduled_at
+  if (payload.technician_profile_id !== undefined) patch.technician_profile_id = payload.technician_profile_id
+  if (payload.is_open_schedule !== undefined) patch.is_open_schedule = payload.is_open_schedule
+
   const { data, error } = await supabase
     .from('appointments')
-    .update({
-      title: payload.title,
-      description: payload.description,
-      status: payload.status,
-      notes: payload.notes,
-      updated_at: new Date().toISOString(),
-    })
+    .update(patch)
     .eq('id', id)
     .select()
     .single()

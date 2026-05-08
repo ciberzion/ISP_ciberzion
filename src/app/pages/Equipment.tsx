@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import * as XLSX from 'xlsx'
 import { adjustNonSerializedStockQuantity, fetchEquipment, fetchProducts } from '../../lib/inventory'
 import { useCurrentUser } from '../../hooks/useCurrentUser'
 import type { Equipment, EquipmentStatus, Product } from '../../types'
@@ -155,6 +156,42 @@ export const EquipmentPage = () => {
     }
   }
 
+  const exportEquipmentToExcel = () => {
+    if (displayRows.length === 0) {
+      setError('No hay equipos para exportar con el filtro actual.')
+      return
+    }
+    setError(null)
+    const rows = displayRows.map((row) => {
+      const item = row.item
+      const product = products.find((p) => p.id === item.product_id)
+      const isSerialized = row.kind === 'serialized'
+      const statusLabel = EQUIPMENT_STATUS_LABELS[item.status] ?? item.status
+      const fecha = item.assigned_at
+        ? new Date(item.assigned_at).toLocaleString('es-MX')
+        : new Date(item.created_at).toLocaleString('es-MX')
+      return {
+        'ID equipo': item.id,
+        SKU: product?.sku ?? '',
+        Producto: product?.name ?? '',
+        'Código de barras': isSerialized ? item.barcode ?? '' : 'No serializado',
+        Serie: isSerialized ? item.serial_number ?? '' : 'No serializado',
+        Estado: statusLabel,
+        'Cantidad disponible': row.quantity,
+        'Asignado a técnico': item.assigned_to_profile_id ? 'Sí' : 'No',
+        'ID cliente (comodato)': item.client_id ?? '',
+        Fecha: fecha,
+        Tipo: isSerialized ? 'Serializado' : 'No serializado (agrupado)',
+      }
+    })
+    const worksheet = XLSX.utils.json_to_sheet(rows)
+    const workbook = XLSX.utils.book_new()
+    XLSX.utils.book_append_sheet(workbook, worksheet, 'Equipos')
+    const dateTag = new Date().toISOString().slice(0, 10)
+    const statusSlug = filters.status ?? 'todos'
+    XLSX.writeFile(workbook, `inventario_equipos_${dateTag}_${statusSlug}.xlsx`)
+  }
+
   return (
     <section className="space-y-6">
       <div className="rounded border border-slate-800 bg-slate-900 p-6">
@@ -196,10 +233,20 @@ export const EquipmentPage = () => {
       </div>
 
       <div className="rounded border border-slate-800 bg-slate-900 p-6">
-        <h3 className="text-lg font-semibold text-slate-100">
-          Equipos{filters.status ? ` — ${EQUIPMENT_STATUS_LABELS[filters.status]}` : ''}
-          <span className="ml-2 text-sm font-normal text-slate-400">({equipment.length})</span>
-        </h3>
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <h3 className="text-lg font-semibold text-slate-100">
+            Equipos{filters.status ? ` — ${EQUIPMENT_STATUS_LABELS[filters.status]}` : ''}
+            <span className="ml-2 text-sm font-normal text-slate-400">({equipment.length})</span>
+          </h3>
+          <button
+            type="button"
+            onClick={exportEquipmentToExcel}
+            disabled={isLoading || displayRows.length === 0}
+            className="shrink-0 rounded bg-emerald-700 px-4 py-2 text-sm font-medium text-white hover:bg-emerald-600 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            Exportar a Excel
+          </button>
+        </div>
 
         {error ? (
           <p className="mt-4 text-red-400">{error}</p>

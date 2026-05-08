@@ -31,25 +31,36 @@ const SERVICE_TYPES = [
 
 const EQUIPMENT_INSURANCE_OPTIONS = ['si', 'no', 'servicio_comodato'] as const
 
+/** Empty or whitespace-only is OK; if there is text, enforce minimum length. */
+const optionalTextMin = (min: number, whenPresentMsg: string) =>
+  z.string().refine((s) => {
+    const t = s.trim()
+    return t.length === 0 || t.length >= min
+  }, { message: whenPresentMsg })
+
 const appointmentSchema = z.object({
   scheduled_by: z.string().min(2, 'Indica quién agenda la cita'),
   service_type: z.enum(SERVICE_TYPES, { message: 'Selecciona un tipo de servicio' }),
   technician_profile_id: z.string().min(1, 'Selecciona un técnico'),
-  equipment_id: z.string().optional(),
+  equipment_id: z.string(),
   client_name: z.string().min(3, 'Ingresa el nombre del cliente'),
   scheduled_date: z.string().min(1, 'Selecciona la fecha'),
-  scheduled_time: z.string().optional(),
-  community: z.string().min(2, 'Ingresa comunidad, colonia o barrio'),
-  google_maps_url: z.string().url('Ingresa un enlace válido de Google Maps').or(z.literal('')),
+  scheduled_time: z.string(),
+  community: optionalTextMin(2, 'Si escribes comunidad o barrio, usa al menos 2 caracteres'),
+  google_maps_url: z.string().refine((s) => {
+    const t = s.trim()
+    if (t === '') return true
+    return z.string().url().safeParse(t).success
+  }, 'Ingresa un enlace válido de Google Maps'),
   equipment_insurance: z.enum(EQUIPMENT_INSURANCE_OPTIONS, { message: 'Selecciona una opción de seguro' }),
-  last_equipment_replacement_date: z.string().optional(),
-  current_plan: z.string().min(2, 'Ingresa el plan actual'),
-  current_ip: z.string().min(3, 'Ingresa la IP actual'),
-  total_charge: z.number().min(0, 'El total no puede ser negativo'),
+  last_equipment_replacement_date: z.string(),
+  current_plan: optionalTextMin(2, 'Si escribes el plan, usa al menos 2 caracteres'),
+  current_ip: optionalTextMin(3, 'Si escribes la IP, usa al menos 3 caracteres'),
+  total_charge: z.number().min(0, { message: 'El total no puede ser negativo' }),
   description: z.string().min(10, 'La descripción es obligatoria y debe tener al menos 10 caracteres'),
-  notes: z.string().optional(),
+  notes: z.string(),
 }).superRefine((values, ctx) => {
-  if (values.equipment_insurance === 'si' && !values.last_equipment_replacement_date) {
+  if (values.equipment_insurance === 'si' && !values.last_equipment_replacement_date.trim()) {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,
       path: ['last_equipment_replacement_date'],
@@ -59,6 +70,12 @@ const appointmentSchema = z.object({
 })
 
 type AppointmentForm = z.infer<typeof appointmentSchema>
+
+const RequiredStar = () => (
+  <span className="ml-0.5 font-semibold text-red-500" aria-hidden="true">
+    *
+  </span>
+)
 
 export const AppointmentNewPage = () => {
   const navigate = useNavigate()
@@ -70,6 +87,7 @@ export const AppointmentNewPage = () => {
   const [isLoadingOptions, setIsLoadingOptions] = useState(true)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [officeFieldError, setOfficeFieldError] = useState(false)
 
   const form = useForm<AppointmentForm>({
     resolver: zodResolver(appointmentSchema),
@@ -94,6 +112,20 @@ export const AppointmentNewPage = () => {
   })
   const selectedInsurance = form.watch('equipment_insurance')
 
+  const fieldMsg = (name: keyof AppointmentForm) =>
+    form.formState.errors[name]?.message as string | undefined
+
+  const inputClass = (name: keyof AppointmentForm) =>
+    [
+      'w-full rounded border bg-slate-950 px-3 py-2 text-slate-100 outline-none transition-colors',
+      fieldMsg(name)
+        ? 'border-red-500 ring-2 ring-red-500/40 focus:border-red-400 focus:ring-red-400/50'
+        : 'border-slate-700 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40',
+    ].join(' ')
+
+  const labelClass = (name: keyof AppointmentForm) =>
+    fieldMsg(name) ? 'text-red-300' : 'text-slate-200'
+
   useEffect(() => {
     if (!profile) return
 
@@ -101,7 +133,10 @@ export const AppointmentNewPage = () => {
       setIsLoadingOptions(true)
       setError(null)
       try {
-        const officeId = profile.role === 'superuser' ? undefined : (profile.office_id ?? undefined)
+        const officeId =
+          profile.role === 'superuser' || profile.role === 'admin'
+            ? undefined
+            : (profile.office_id ?? undefined)
         const [techs, eq, officeList] = await Promise.all([
           fetchProfiles({ role: 'technician', office_id: officeId }),
           fetchEquipment({ office_id: officeId }),
@@ -142,38 +177,43 @@ export const AppointmentNewPage = () => {
   const onSubmit = async (values: AppointmentForm) => {
     const officeId = profile.office_id ?? selectedOfficeId
     if (!officeId) {
-      setError('Selecciona una oficina para registrar la cita.')
+      setOfficeFieldError(true)
       return
     }
+    setOfficeFieldError(false)
 
     setError(null)
     setIsSubmitting(true)
     try {
-      const normalizedTime = values.scheduled_time && values.scheduled_time.trim() ? values.scheduled_time : '12:00'
+      const normalizedTime =
+        values.scheduled_time && values.scheduled_time.trim() ? values.scheduled_time.trim() : '12:00'
       const scheduledAt = new Date(`${values.scheduled_date}T${normalizedTime}`)
       const generatedTitle = `${values.service_type} - ${values.client_name}`
+      const totalCharge = Number.isFinite(values.total_charge) && !Number.isNaN(values.total_charge) ? values.total_charge : 0
       await createAppointment({
         title: generatedTitle,
-        description: values.description,
+        description: values.description.trim(),
         office_id: officeId,
         created_by_profile_id: profile.id,
         technician_profile_id: values.technician_profile_id,
-        equipment_id: values.equipment_id || undefined,
-        client_name: values.client_name,
+        equipment_id: values.equipment_id.trim() || undefined,
+        client_name: values.client_name.trim(),
         scheduled_at: scheduledAt.toISOString(),
         duration_minutes: 60,
-        scheduled_by: values.scheduled_by,
+        scheduled_by: values.scheduled_by.trim(),
         service_type: values.service_type,
         is_open_schedule: !values.scheduled_time || !values.scheduled_time.trim(),
-        community: values.community,
-        google_maps_url: values.google_maps_url || undefined,
+        community: values.community.trim(),
+        google_maps_url: values.google_maps_url.trim() || undefined,
         equipment_insurance: values.equipment_insurance,
         last_equipment_replacement_date:
-          values.equipment_insurance === 'si' ? values.last_equipment_replacement_date || undefined : undefined,
-        current_plan: values.current_plan,
-        current_ip: values.current_ip,
-        total_charge: values.total_charge,
-        notes: values.notes || undefined,
+          values.equipment_insurance === 'si'
+            ? values.last_equipment_replacement_date.trim() || undefined
+            : undefined,
+        current_plan: values.current_plan.trim(),
+        current_ip: values.current_ip.trim(),
+        total_charge: totalCharge,
+        notes: values.notes.trim() || undefined,
       })
       navigate('/agenda', { replace: true })
     } catch (submitError) {
@@ -213,13 +253,23 @@ export const AppointmentNewPage = () => {
         {isLoadingOptions ? <p className="text-slate-400">Cargando opciones…</p> : null}
 
         <div className="grid gap-4 md:grid-cols-2">
-          {(!profile.office_id || profile.role === 'superuser') ? (
+          {(!profile.office_id || profile.role === 'superuser' || profile.role === 'admin') ? (
             <label className="block space-y-1 text-sm md:col-span-2">
-              <span>Oficina</span>
+              <span className={officeFieldError ? 'text-red-300' : ''}>
+                Oficina
+                <RequiredStar />
+              </span>
               <select
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+                className={
+                  officeFieldError
+                    ? 'w-full rounded border border-red-500 bg-slate-950 px-3 py-2 text-slate-100 ring-2 ring-red-500/40 outline-none'
+                    : 'w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100'
+                }
                 value={selectedOfficeId}
-                onChange={(e) => setSelectedOfficeId(e.target.value)}
+                onChange={(e) => {
+                  setOfficeFieldError(false)
+                  setSelectedOfficeId(e.target.value)
+                }}
               >
                 <option value="">Selecciona una oficina</option>
                 {offices.map((office) => (
@@ -228,20 +278,30 @@ export const AppointmentNewPage = () => {
                   </option>
                 ))}
               </select>
+              {officeFieldError ? (
+                <p className="text-xs text-red-400">Selecciona una oficina para registrar la cita.</p>
+              ) : null}
             </label>
           ) : null}
           <label className="block space-y-1 text-sm">
-            <span>Quién agenda la cita</span>
+            <span className={labelClass('scheduled_by')}>
+              Quién agenda la cita
+              <RequiredStar />
+            </span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('scheduled_by')}
               placeholder="Ej. Zaira"
               {...form.register('scheduled_by')}
             />
+            {fieldMsg('scheduled_by') ? <p className="text-xs text-red-400">{fieldMsg('scheduled_by')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Tipo de servicio</span>
+            <span className={labelClass('service_type')}>
+              Tipo de servicio
+              <RequiredStar />
+            </span>
             <select
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('service_type')}
               {...form.register('service_type')}
             >
               {SERVICE_TYPES.map((serviceType) => (
@@ -250,11 +310,15 @@ export const AppointmentNewPage = () => {
                 </option>
               ))}
             </select>
+            {fieldMsg('service_type') ? <p className="text-xs text-red-400">{fieldMsg('service_type')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Técnico</span>
+            <span className={labelClass('technician_profile_id')}>
+              Técnico
+              <RequiredStar />
+            </span>
             <select
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('technician_profile_id')}
               {...form.register('technician_profile_id')}
             >
               <option value="">Selecciona un técnico</option>
@@ -264,18 +328,25 @@ export const AppointmentNewPage = () => {
                 </option>
               ))}
             </select>
+            {fieldMsg('technician_profile_id') ? (
+              <p className="text-xs text-red-400">{fieldMsg('technician_profile_id')}</p>
+            ) : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Cliente</span>
+            <span className={labelClass('client_name')}>
+              Cliente
+              <RequiredStar />
+            </span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('client_name')}
               {...form.register('client_name')}
             />
+            {fieldMsg('client_name') ? <p className="text-xs text-red-400">{fieldMsg('client_name')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Equipo (opcional)</span>
+            <span className={labelClass('equipment_id')}>Equipo (opcional)</span>
             <select
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('equipment_id')}
               {...form.register('equipment_id')}
             >
               <option value="">Sin equipo</option>
@@ -285,105 +356,145 @@ export const AppointmentNewPage = () => {
                 </option>
               ))}
             </select>
+            {fieldMsg('equipment_id') ? <p className="text-xs text-red-400">{fieldMsg('equipment_id')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Fecha</span>
+            <span className={labelClass('scheduled_date')}>
+              Fecha
+              <RequiredStar />
+            </span>
             <input
               type="date"
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-100 [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:contrast-200"
+              className={`${inputClass('scheduled_date')} [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-100 [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:contrast-200`}
               {...form.register('scheduled_date')}
             />
+            {fieldMsg('scheduled_date') ? <p className="text-xs text-red-400">{fieldMsg('scheduled_date')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Hora (opcional)</span>
+            <span className={labelClass('scheduled_time')}>Hora (opcional)</span>
             <input
               type="time"
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('scheduled_time')}
               {...form.register('scheduled_time')}
             />
+            {fieldMsg('scheduled_time') ? <p className="text-xs text-red-400">{fieldMsg('scheduled_time')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Comunidad / Colonia / Barrio</span>
+            <span className={labelClass('community')}>Comunidad / Colonia / Barrio (opcional)</span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('community')}
               {...form.register('community')}
             />
+            {fieldMsg('community') ? <p className="text-xs text-red-400">{fieldMsg('community')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Enlace Google Maps (opcional)</span>
+            <span className={labelClass('google_maps_url')}>Enlace Google Maps (opcional)</span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('google_maps_url')}
               placeholder="https://maps.google.com/..."
               {...form.register('google_maps_url')}
             />
+            {fieldMsg('google_maps_url') ? (
+              <p className="text-xs text-red-400">{fieldMsg('google_maps_url')}</p>
+            ) : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Seguro de equipos</span>
+            <span className={labelClass('equipment_insurance')}>
+              Seguro de equipos
+              <RequiredStar />
+            </span>
             <select
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('equipment_insurance')}
               {...form.register('equipment_insurance')}
             >
               <option value="si">Sí</option>
               <option value="no">No</option>
               <option value="servicio_comodato">Servicio comodato</option>
             </select>
+            {fieldMsg('equipment_insurance') ? (
+              <p className="text-xs text-red-400">{fieldMsg('equipment_insurance')}</p>
+            ) : null}
           </label>
           {selectedInsurance === 'si' ? (
             <label className="block space-y-1 text-sm">
-              <span>Fecha de último reemplazo de equipos</span>
+              <span className={labelClass('last_equipment_replacement_date')}>
+                Fecha de último reemplazo de equipos
+                <RequiredStar />
+              </span>
               <input
                 type="date"
-                className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-slate-100 [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-100 [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:contrast-200"
+                className={`${inputClass('last_equipment_replacement_date')} [color-scheme:dark] [&::-webkit-calendar-picker-indicator]:cursor-pointer [&::-webkit-calendar-picker-indicator]:opacity-100 [&::-webkit-calendar-picker-indicator]:invert [&::-webkit-calendar-picker-indicator]:contrast-200`}
                 {...form.register('last_equipment_replacement_date')}
               />
+              {fieldMsg('last_equipment_replacement_date') ? (
+                <p className="text-xs text-red-400">{fieldMsg('last_equipment_replacement_date')}</p>
+              ) : null}
             </label>
           ) : null}
           <label className="block space-y-1 text-sm">
-            <span>Plan actual</span>
+            <span className={labelClass('current_plan')}>Plan actual (opcional)</span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('current_plan')}
               {...form.register('current_plan')}
             />
+            {fieldMsg('current_plan') ? <p className="text-xs text-red-400">{fieldMsg('current_plan')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>IP actual</span>
+            <span className={labelClass('current_ip')}>IP actual (opcional)</span>
             <input
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+              className={inputClass('current_ip')}
               {...form.register('current_ip')}
             />
+            {fieldMsg('current_ip') ? <p className="text-xs text-red-400">{fieldMsg('current_ip')}</p> : null}
           </label>
           <label className="block space-y-1 text-sm">
-            <span>Total a cobrar</span>
+            <span className={labelClass('total_charge')}>
+              Total a cobrar
+              <RequiredStar />
+            </span>
             <input
               type="number"
               min={0}
               step={0.01}
-              className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
-              {...form.register('total_charge', { valueAsNumber: true })}
+              className={inputClass('total_charge')}
+              {...form.register('total_charge', {
+                valueAsNumber: true,
+                setValueAs: (v) => {
+                  if (v === '' || v === null || v === undefined) return 0
+                  const n = typeof v === 'number' ? v : Number(v)
+                  return Number.isFinite(n) && !Number.isNaN(n) ? n : 0
+                },
+              })}
             />
+            {fieldMsg('total_charge') ? <p className="text-xs text-red-400">{fieldMsg('total_charge')}</p> : null}
           </label>
         </div>
 
         <label className="block space-y-1 text-sm">
-          <span>Descripción</span>
+          <span className={labelClass('description')}>
+            Descripción
+            <RequiredStar />
+          </span>
           <textarea
             rows={3}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+            className={inputClass('description')}
             {...form.register('description')}
           />
+          {fieldMsg('description') ? <p className="text-xs text-red-400">{fieldMsg('description')}</p> : null}
         </label>
 
         <label className="block space-y-1 text-sm">
-          <span>Notas internas (opcional)</span>
+          <span className={labelClass('notes')}>Notas internas (opcional)</span>
           <textarea
             rows={3}
-            className="w-full rounded border border-slate-700 bg-slate-950 px-3 py-2"
+            className={inputClass('notes')}
             {...form.register('notes')}
           />
+          {fieldMsg('notes') ? <p className="text-xs text-red-400">{fieldMsg('notes')}</p> : null}
         </label>
 
         {error ? <p className="text-sm text-red-400">{error}</p> : null}
-        {Object.keys(form.formState.errors).length > 0 ? (
+        {Object.keys(form.formState.errors).length > 0 || officeFieldError ? (
           <p className="text-sm text-red-400">Revisa los campos marcados e inténtalo de nuevo.</p>
         ) : null}
         <button

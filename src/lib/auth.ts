@@ -46,11 +46,22 @@ export const signOut = async () => {
   }
 }
 
+const resolveAuthEmailRedirectUrl = (): string | undefined => {
+  const fromEnv = (import.meta.env.VITE_AUTH_EMAIL_REDIRECT_URL as string | undefined)?.trim()
+  if (fromEnv) return fromEnv
+  if (typeof window !== 'undefined') {
+    return `${window.location.origin}/`
+  }
+  return undefined
+}
+
 export const registerPublicUser = async (payload: RegisterPayload) => {
+  const emailRedirectTo = resolveAuthEmailRedirectUrl()
   const { error } = await supabase.auth.signUp({
     email: payload.email,
     password: payload.password,
     options: {
+      ...(emailRedirectTo ? { emailRedirectTo } : {}),
       data: {
         full_name: payload.fullName,
         role: payload.role,

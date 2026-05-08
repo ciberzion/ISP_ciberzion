@@ -4,7 +4,12 @@ import { Link } from 'react-router-dom'
 import { z } from 'zod'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useCurrentUser } from '../../hooks/useCurrentUser'
-import { canAccessServiceOrders, canCreateServiceOrder, canManageServiceOrders } from '../../lib/permissions'
+import {
+  canAccessServiceOrders,
+  canCreateServiceOrder,
+  canManageServiceOrders,
+  canDeleteServiceOrders,
+} from '../../lib/permissions'
 import {
   fetchServiceOrders,
   fetchServiceOrderSignatures,
@@ -342,6 +347,19 @@ export const ServiceOrdersPage = () => {
     () => serviceOrders.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE),
     [serviceOrders, page],
   )
+
+  /** Solo citas pendientes para nueva OS. Al editar, se incluye la cita vinculada aunque ya esté completada. */
+  const appointmentsForServiceOrderLink = useMemo(() => {
+    const isPending = (status: Appointment['status']) =>
+      status === 'scheduled' || status === 'in-progress'
+    const pendingOnly = appointments.filter((a) => isPending(a.status))
+    if (!selectedOrder) return pendingOnly
+    const linked = appointments.find((a) => a.id === selectedOrder.appointment_id)
+    if (!linked || pendingOnly.some((a) => a.id === linked.id)) return pendingOnly
+    return [...pendingOnly, linked].sort(
+      (a, b) => new Date(a.scheduled_at).getTime() - new Date(b.scheduled_at).getTime(),
+    )
+  }, [appointments, selectedOrder])
 
   const form = useForm<ServiceOrderForm>({
     resolver: zodResolver(serviceOrderSchema),
@@ -891,9 +909,12 @@ export const ServiceOrdersPage = () => {
         return (
           <div className="space-y-4">
             <Field label="Cita vinculada" required error={form.formState.errors.appointment_id?.message}>
+              <p className="mb-1 text-xs text-slate-500">
+                Solo citas pendientes o en proceso. Las completadas o canceladas no se listan para una orden nueva.
+              </p>
               <select className={inputCls} {...form.register('appointment_id')}>
                 <option value="">Selecciona una cita</option>
-                {appointments.map(apt => (
+                {appointmentsForServiceOrderLink.map(apt => (
                   <option key={apt.id} value={apt.id}>
                     {apt.title} — {apt.client_name} ({new Date(apt.scheduled_at).toLocaleDateString('es-MX')})
                   </option>
@@ -908,6 +929,16 @@ export const ServiceOrdersPage = () => {
                   className="ml-2 font-semibold text-amber-100 underline hover:text-white"
                 >
                   Crear cita ahora
+                </Link>
+              </div>
+            ) : appointmentsForServiceOrderLink.length === 0 ? (
+              <div className="rounded border border-amber-700 bg-amber-900/20 px-3 py-2 text-xs text-amber-200">
+                No hay citas pendientes para vincular. Las citas ya completadas o canceladas no aparecen aquí.
+                <Link
+                  to="/agenda"
+                  className="ml-2 font-semibold text-amber-100 underline hover:text-white"
+                >
+                  Ver agenda
                 </Link>
               </div>
             ) : null}
@@ -1502,7 +1533,7 @@ export const ServiceOrdersPage = () => {
                             )}
                           </>
                         )}
-                        {canManageServiceOrders(profile.role) ? (
+                        {canDeleteServiceOrders(profile.role) ? (
                           <button
                             onClick={() => requestDeleteOrder(order)}
                             className="rounded bg-red-700 px-3 py-1 text-xs font-medium text-white hover:bg-red-600"
@@ -1565,7 +1596,7 @@ export const ServiceOrdersPage = () => {
           )}
         </div>
       </div>
-      {orderToDelete ? (
+      {orderToDelete && canDeleteServiceOrders(profile.role) ? (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
           <div className="w-full max-w-md rounded border border-slate-700 bg-slate-900 p-6 shadow-2xl">
             <h3 className="text-lg font-semibold text-slate-100">Eliminar orden</h3>
